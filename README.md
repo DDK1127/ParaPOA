@@ -13,7 +13,7 @@ Since POA only ever adds nodes and edges, an alignment against an older version 
 - Input: windows, each with a backbone sequence and the reads covering it
 - Output: one consensus sequence per window
 
-See [docs/background.md](docs/background.md) (in Chinese) for an introduction to POA, and [proposal/](proposal) for the full design.
+See [docs/background.md](docs/background.md) (in Chinese) for an introduction to POA, [docs/observations.md](docs/observations.md) for what the experiments show, and [proposal/](proposal) for the full design.
 
 ## Build
 
