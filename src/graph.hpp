@@ -33,14 +33,30 @@ public:
     // alignment on an empty graph adds the sequence as a simple chain.
     // `aln` may refer to an older version of this graph: nodes and edges are
     // never removed, so every node id in it is still valid.
-    void Fuse(const std::string& seq, const Alignment& aln, int weight = 1);
+    // Returns the node of each base of `seq`, i.e. the sequence's path.
+    std::vector<int> Fuse(const std::string& seq, const Alignment& aln, int weight = 1);
 
     // Recomputes the topological order. Call after one or more Fuse() calls
     // and before the next Align().
     void TopoSort();
 
-    // Heaviest path through the graph (sum of edge weights).
+    // Heaviest-bundle consensus path.
     std::string Consensus() const;
+
+    // Checks the graph structure: edge lists agree in both directions, no
+    // self loops or repeated edges, aligned-node columns are symmetric with
+    // distinct bases, and the order is topological. Returns an empty string
+    // if the graph is valid, otherwise a description of the first problem.
+    std::string Validate() const;
+
+    // Checks that `path` (from Fuse) spells `seq` along existing edges.
+    // Returns an empty string if it does.
+    std::string ValidatePath(const std::string& seq, const std::vector<int>& path) const;
+
+    // Number of nodes that have a duplicate: another node with the same base
+    // that shares a predecessor and a successor with it. Snapshot-parallel
+    // POA creates these when reads in one group insert the same base.
+    int CountDuplicateNodes() const;
 
     const std::vector<Node>& nodes() const { return nodes_; }
     const std::vector<int>& order() const { return order_; }    // node ids

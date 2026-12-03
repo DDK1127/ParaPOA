@@ -34,7 +34,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------- CPU code
-add_library(poa_core STATIC src/graph.cpp src/align.cpp src/io.cpp)
+add_library(poa_core STATIC src/graph.cpp src/align.cpp src/io.cpp src/driver.cpp)
 target_include_directories(poa_core PUBLIC src)
 
 add_executable(poa_seq src/poa_seq.cpp)
@@ -88,6 +88,15 @@ add_test(NAME unit COMMAND test_poa)
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+  add_test(NAME golden_cpu
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/golden.py
+                   --poa $<TARGET_FILE:poa_seq> --workdir ${CMAKE_BINARY_DIR}/golden_cpu)
+  if(TARGET poa_gpu)
+    add_test(NAME golden_gpu
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/golden.py
+                     --poa $<TARGET_FILE:poa_gpu> --workdir ${CMAKE_BINARY_DIR}/golden_gpu)
+    set_tests_properties(golden_gpu PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
   add_test(NAME e2e
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e.py
                    --poa-seq $<TARGET_FILE:poa_seq> --poa-eval $<TARGET_FILE:poa_eval>
