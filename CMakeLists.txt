@@ -1,0 +1,97 @@
+cmake_minimum_required(VERSION 3.18)
+project(ParaPOA LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(PARAPOA_CUDA "Build the GPU code when a CUDA compiler is found" ON)
+set(PARAPOA_CUDA_ARCHS "auto" CACHE STRING
+    "GPU architectures to build for: auto (common GPUs), native (this machine's GPU, CMake >= 3.24), or a list such as 86")
+option(PARAPOA_NATIVE "Optimize for the build machine's CPU (-march=native)" ON)
+
+# All executables go to <build>/bin, also with multi-config generators
+# (Visual Studio), so the paths are the same on every platform.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+foreach(cfg IN ITEMS Debug Release RelWithDebInfo MinSizeRel)
+  string(TOUPPER ${cfg} CFG)
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${CFG} ${CMAKE_BINARY_DIR}/bin)
+endforeach()
+
+if(MSVC)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
+else()
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wall> $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
+                      $<$<COMPILE_LANGUAGE:CXX>:-pedantic>)
+  if(PARAPOA_NATIVE)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+  endif()
+endif()
+
+# ---------------------------------------------------------------- CPU code
+add_library(poa_core STATIC src/graph.cpp src/align.cpp src/io.cpp)
+target_include_directories(poa_core PUBLIC src)
+
+add_executable(poa_seq src/poa_seq.cpp)
+target_link_libraries(poa_seq PRIVATE poa_core)
+
+add_executable(poa_eval src/poa_eval.cpp)
+target_link_libraries(poa_eval PRIVATE poa_core)
+
+add_executable(test_poa tests/test_poa.cpp)
+target_link_libraries(test_poa PRIVATE poa_core)
+
+# ---------------------------------------------------------------- GPU code
+# Optional: machines without CUDA (e.g. macOS) build the CPU tools only.
+# On the lab server, select CUDA 12.4 with  export CUDACXX=/usr/local/cuda-12.4/bin/nvcc
+# GPU code must not assume an RTX A6000: query SM count, shared memory and
+# free memory at run time (see src/gpu/gpu_check.cu).
+if(PARAPOA_CUDA)
+  include(CheckLanguage)
+  check_language(CUDA)
+  if(CMAKE_CUDA_COMPILER)
+    # Placeholder so enable_language() does not probe; replaced below once
+    # the CUDA version is known.
+    set(CMAKE_CUDA_ARCHITECTURES 75)
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+
+    if(PARAPOA_CUDA_ARCHS STREQUAL "auto")
+      # Machine code for Turing (RTX 20xx), Ampere (A100, RTX 30xx, RTX A6000)
+      # and Ada (RTX 40xx). The newest one also gets PTX, which the driver
+      # compiles at run time for newer GPUs (e.g. RTX 50xx).
+      if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.8)
+        set(CMAKE_CUDA_ARCHITECTURES 75-real 80-real 86-real 89)
+      else()
+        set(CMAKE_CUDA_ARCHITECTURES 75-real 80-real 86)
+      endif()
+    else()
+      set(CMAKE_CUDA_ARCHITECTURES ${PARAPOA_CUDA_ARCHS})
+    endif()
+    message(STATUS "CUDA ${CMAKE_CUDA_COMPILER_VERSION}: building GPU code for ${CMAKE_CUDA_ARCHITECTURES}")
+
+    add_executable(gpu_check src/gpu/gpu_check.cu)
+  else()
+    message(STATUS "No CUDA compiler found: building CPU tools only")
+  endif()
+endif()
+
+# ---------------------------------------------------------------- tests
+enable_testing()
+add_test(NAME unit COMMAND test_poa)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME e2e
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e.py
+                   --poa-seq $<TARGET_FILE:poa_seq> --poa-eval $<TARGET_FILE:poa_eval>
+                   --workdir ${CMAKE_BINARY_DIR}/e2e)
+else()
+  message(STATUS "Python 3 not found: skipping the end-to-end test")
+endif()

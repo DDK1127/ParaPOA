@@ -1,0 +1,23 @@
+# build output
+build/
+bin/
+
+# generated datasets and experiment output
+data/
+results/
+
+# LaTeX intermediates
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+
+# editors / OS
+.DS_Store
+.vscode/
+.idea/
+.cache/

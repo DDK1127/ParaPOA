@@ -1,0 +1,553 @@
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{enumitem}
+
+\settopmatter{printacmref=false}
+\setcopyright{none}
+\pagestyle{plain}
+
+% Start every paragraph and list at the left margin; separate paragraphs
+% with vertical space instead of an indent.
+\setlength{\parindent}{0pt}
+\setlist{leftmargin=*, topsep=2pt, itemsep=1pt}
+
+\begin{document}
+
+%% ---------------------------------------------------------------------------
+%% 1. Title
+%% ---------------------------------------------------------------------------
+\title{ParaPOA: Relaxing Read-Order Dependency for Scalable\\Partial Order Alignment on GPUs}
+\subtitle{Parallel Programming Final Project Proposal}
+
+%% ---------------------------------------------------------------------------
+%% 2. Participants
+%% ---------------------------------------------------------------------------
+\author{Dong Cheng-En}
+\affiliation{%
+  \department{Student ID: 314553040}
+  \institution{National Yang Ming Chiao Tung University}
+  \city{Hsinchu}
+  \country{Taiwan}}
+
+\author{[Member 2 Name]}
+\affiliation{%
+  \department{Student ID: [Member 2 ID]}
+  \institution{National Yang Ming Chiao Tung University}
+  \city{Hsinchu}
+  \country{Taiwan}}
+
+\author{[Member 3 Name]}
+\affiliation{%
+  \department{Student ID: [Member 3 ID]}
+  \institution{National Yang Ming Chiao Tung University}
+  \city{Hsinchu}
+  \country{Taiwan}}
+
+\renewcommand{\shortauthors}{Dong et al.}
+
+\maketitle
+\setlength{\parskip}{0.4\baselineskip plus 1pt}
+
+%% ---------------------------------------------------------------------------
+%% 3. Introduction and Motivation
+%% ---------------------------------------------------------------------------
+\section{Introduction and Motivation}
+
+Long-read sequencers, such as Oxford Nanopore (ONT) and PacBio, read DNA
+fragments that are thousands to tens of thousands of bases long. Each read,
+however, contains many errors. To recover the true sequence of a region, a
+pipeline collects all reads that cover the region, aligns them to each other,
+and takes a vote at every position. The result of this vote is called the
+\emph{consensus}.
+
+Partial Order Alignment (POA)~\cite{lee2002poa} is the standard algorithm for
+building a consensus. POA stores the reads seen so far as a directed acyclic
+graph (DAG): each node is a base, and each read is a path through the graph.
+POA adds reads one at a time. For each new read, it (1) aligns the read to the
+graph with dynamic programming (DP), then (2) \emph{fuses} the read into the
+graph, adding nodes only where the read differs from the graph. Finally, the
+consensus is the path with the highest read support. Polishing tools such as
+Racon~\cite{vaser2017racon} and Medaka~\cite{medaka} use POA.
+
+POA is slow because of the DP step. Aligning a read of length $L$ to a graph
+with $|V|$ nodes fills a table of $|V| \times L$ cells. A polishing job splits
+a genome into tens of thousands of \emph{windows} (short regions of about 500
+bases), and each window aligns dozens of reads. In the first project week we
+will profile a sequential POA to measure how much time this step takes
+(Section~\ref{sec:eval}).
+
+Existing tools speed up POA in two ways. CPU libraries use SIMD instructions
+to compute several DP cells at once~\cite{vaser2017racon,gao2021abpoa}, and
+GPU tools such as cudapoa~\cite{genomeworks} process many windows at once.
+Both keep one limit: \emph{inside a window, reads are added strictly one after
+another}, because each read is aligned to the graph left by the previous read.
+A window with many reads therefore takes a long time no matter how many cores
+are available, and on a GPU these slow windows keep the whole batch waiting.
+
+This project tries to remove that limit. Our key observation is that POA only
+\emph{adds} nodes and edges to the graph; it never deletes them. So a read
+aligned to an \emph{older} version of the graph still has a valid alignment
+path in the newer graph, and it can still be fused. This means several reads
+can be aligned at the same time against the same version of the graph. The
+cost is a possible loss in accuracy, because these reads cannot see each
+other's changes. Allowing slightly outdated data in exchange for parallelism
+has worked well in other fields, for example
+Hogwild!~\cite{niu2011hogwild} and stale-synchronous
+parallelism~\cite{ho2013ssp} in machine learning.
+
+This project plans to make the following contributions:
+\begin{itemize}
+  \item \textbf{ParaPOA}, a GPU POA engine for NVIDIA RTX A6000 GPUs that
+        exploits parallelism at three levels: across windows, inside one
+        alignment, and across reads.
+  \item \textbf{Snapshot-parallel POA}, which aligns several reads of a
+        window at the same time against the same version of the graph,
+        removing the one-read-at-a-time limit of existing tools.
+  \item \textbf{An evaluation of the speed--accuracy trade-off}, showing how
+        much speedup snapshot-parallel POA gives and how much consensus
+        accuracy it costs, compared with CPU and GPU baselines.
+\end{itemize}
+
+%% ---------------------------------------------------------------------------
+%% 4. Problem Statement
+%% ---------------------------------------------------------------------------
+\section{Problem Statement}
+
+\textbf{Input and output.}
+The input is a set of windows. Each window has a backbone sequence and the
+reads that cover it. The output is the consensus sequence of every window. We
+follow the setting of Racon: windows of about 500 bases, each covered by tens
+of reads.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    font=\small,
+    base/.style={circle, draw, minimum size=5.5mm, inner sep=0pt,
+                 font=\small\ttfamily},
+    e/.style={-{Stealth[length=1.6mm]}},
+    heavy/.style={e, very thick},
+    w/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  % (a) reads and POA graph
+  \node[anchor=west, font=\small\bfseries] at (-0.6,1.55) {(a)};
+  \node[anchor=west, font=\footnotesize\ttfamily, align=left] at (-0.1,1.05)
+       {r1: A C G T A\quad r2: A C T T A\quad r3: A C G - A};
+  \node[base] (a1) at (0,0) {A};
+  \node[base] (c2) at (1.2,0) {C};
+  \node[base] (g3) at (2.4,0) {G};
+  \node[base] (t4) at (3.6,0) {T};
+  \node[base] (a5) at (4.8,0) {A};
+  \node[base] (t3) at (2.4,-0.95) {T};
+  \draw[heavy] (a1) -- node[w, above] {3} (c2);
+  \draw[heavy] (c2) -- node[w, above] {2} (g3);
+  \draw[heavy] (g3) -- node[w, above] {1} (t4);
+  \draw[heavy] (t4) -- node[w, above] {2} (a5);
+  \draw[e] (c2) -- node[w, below left] {1} (t3);
+  \draw[e] (t3) -- node[w, below right] {1} (t4);
+  \draw[e] (g3) to[bend left=50] node[w, above] {1} (a5);
+  \draw[dotted, thick] (g3) -- (t3);
+
+  % (b) DP dependencies
+  \begin{scope}[yshift=-2.1cm]
+    \node[anchor=west, font=\small\bfseries] at (-0.6,0.1) {(b)};
+    % pairwise alignment: 3x3 grid
+    \begin{scope}[xshift=0.2cm, yshift=-0.35cm]
+      \fill[blue!20] (0,-0.45) rectangle (0.9,0);
+      \fill[blue!20] (0,-0.9) rectangle (0.45,-0.45);
+      \fill[orange!60] (0.45,-0.9) rectangle (0.9,-0.45);
+      \draw[step=0.45, gray] (0,-1.35) grid (1.35,0);
+      \draw[e] (0.225,-0.225) -- (0.62,-0.62);
+      \draw[e] (0.675,-0.225) -- (0.675,-0.55);
+      \draw[e] (0.225,-0.675) -- (0.55,-0.675);
+      \node[font=\footnotesize, align=center] at (0.675,-1.75)
+           {sequence $\times$ read};
+    \end{scope}
+    % POA: rows are graph nodes in topological order
+    \begin{scope}[xshift=2.6cm, yshift=-0.35cm]
+      \foreach \lbl [count=\r from 0] in {A,C,G,T$'$,T,A}
+        \node[anchor=east, font=\scriptsize\ttfamily]
+             at (0,-0.225-\r*0.3) {\lbl};
+      % predecessor rows of T: G (row 2) and T' (row 3)
+      \fill[blue!20] (0.45,-0.6) rectangle (1.35,-0.9);
+      \fill[blue!20] (0.45,-0.9) rectangle (1.35,-1.2);
+      \fill[green!35] (0.45,-1.2) rectangle (0.9,-1.5);
+      \fill[orange!60] (0.9,-1.2) rectangle (1.35,-1.5);
+      \draw[gray] (0,-1.8) grid[xstep=0.45, ystep=0.3] (2.25,0);
+      \draw[e] (0.675,-0.75) to[bend right=25] (1.0,-1.32);
+      \draw[e] (1.125,-0.75) to[bend left=30] (1.2,-1.27);
+      \draw[e] (0.675,-1.05) -- (1.0,-1.3);
+      \draw[e] (0.675,-1.35) -- (0.95,-1.35);
+      \node[font=\footnotesize, align=center] at (1.125,-2.1)
+           {graph $\times$ read};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}
+\Description{(a) Three reads and the POA graph built from them. Nodes are
+bases; edges are labeled with how many reads use them. A second T node sits
+below G because read r2 has T where the others have G. The heaviest path is
+ACGTA. (b) Left: in pairwise alignment, a cell depends on its upper, left,
+and upper-left neighbors. Right: in POA, the cell of node T depends on the
+rows of both predecessors G and T', which are not adjacent rows, plus its
+left neighbor.}
+\caption{POA background (drawn by us; concept follows Lee et
+al.~\cite{lee2002poa}). (a) A POA graph built from three reads. Edge labels
+count the reads that use each edge, and the bold path ACGTA is the consensus.
+The dotted line marks two nodes aligned to the same column. (b) DP
+dependencies. In pairwise alignment (left), the orange cell depends on three
+neighbors. In POA (right), each row is a graph node, and the cell of node T
+depends on the rows of \emph{both} of its predecessors, G and T$'$ (blue),
+plus its left neighbor (green).}
+\label{fig:poa}
+\end{figure}
+
+\textbf{How POA works.}
+Figure~\ref{fig:poa}(a) shows a POA graph built from three reads. Bases shared
+by several reads become a single node, and each edge counts how many reads
+pass through it. Read r2 has a T where the others have G, so POA adds a
+separate T node and marks it as aligned to G. Read r3 skips a base, so it adds
+the edge from G directly to A. The consensus is the path with the largest
+total count, ACGTA. To add a new read, POA fills a DP table with one row per
+graph node (in topological order) and one column per base of the read.
+
+\textbf{Why POA is hard to parallelize.}
+POA has three levels of parallelism, and each has its own difficulty.
+\begin{enumerate}
+  \item \textbf{Across windows.} Windows are independent of each other, but
+        their sizes differ a lot. If each GPU thread block handles one window,
+        blocks with small windows finish early and sit idle while large
+        windows are still running (load imbalance).
+  \item \textbf{Inside one alignment.} When aligning two sequences
+        (Smith--Waterman~\cite{smith1981identification}), each cell depends
+        only on its three neighbors (Figure~\ref{fig:poa}(b), left), so cells
+        on the same anti-diagonal are independent and can be computed in
+        parallel. In POA, the row of a node depends on the rows of \emph{all}
+        its predecessors, which can be far apart in the table
+        (Figure~\ref{fig:poa}(b), right), so this simple anti-diagonal order
+        no longer works. Each cell also depends on its left neighbor, which
+        makes the row itself sequential. Finally, the table often does not fit
+        in on-chip memory.
+  \item \textbf{Across reads.} Reads in a window are added one by one, so the
+        time of a window grows linearly with its number of reads. No existing
+        tool parallelizes this level.
+\end{enumerate}
+
+In short, this project asks how to map these three levels onto the thread,
+warp, and block hierarchy of a GPU, and how much accuracy must be given up to
+align the reads of a window in parallel.
+
+%% ---------------------------------------------------------------------------
+%% 5. Proposed Approach
+%% ---------------------------------------------------------------------------
+\section{Proposed Approach}
+
+Figure~\ref{fig:arch} shows the design of ParaPOA. The CPU prepares batches of
+windows, and the GPU runs the whole POA process for each batch. Parts (A),
+(B), and (C) target the three levels of parallelism above.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+    font=\small,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=1.0cm,
+                text width=2.6cm, fill=white},
+    gpu/.style={draw, rounded corners=2pt, align=center, minimum height=1.0cm,
+                text width=2.9cm, fill=white},
+    arr/.style={-{Stealth[length=2mm]}, thick},
+    node distance=0.55cm and 0.5cm]
+
+  % Host side
+  \node[box] (input) {Input\\reads + backbone};
+  \node[box, below=of input] (win) {Window\\partitioner};
+  \node[box, below=of win] (sched) {Batch scheduler\\(largest first)};
+
+  % GPU side
+  \node[gpu, right=1.3cm of input] (snap) {\textbf{(C)} Pick next group\\of $k$ reads};
+  \node[gpu, right=of snap] (dp) {\textbf{(B)} Align $k$ reads\\in parallel (DP)};
+  \node[gpu, right=of dp] (fuse) {Fuse reads\\into graph};
+  \node[gpu, below=of fuse] (cons) {Consensus\\(best path)};
+  \node[gpu, below=of snap] (queue) {\textbf{(A)} Work queue\\(window per block)};
+
+  \draw[arr] (input) -- (win);
+  \draw[arr] (win) -- (sched);
+  \draw[arr] (sched.east) -- (queue.west);
+  \draw[arr] (queue) -- (snap);
+  \draw[arr] (snap) -- (dp);
+  \draw[arr] (dp) -- (fuse);
+  \draw[arr] (fuse.north) -- ++(0,0.45) -| node[pos=0.25, above, font=\footnotesize]
+        {repeat until all reads are fused} (snap.north);
+  \draw[arr] (fuse) -- (cons);
+  \node[box, below=of cons] (out) {Consensus\\sequences};
+  \draw[arr] (cons) -- (out);
+
+  \begin{scope}[on background layer]
+    \node[draw, dashed, fill=gray!8, inner sep=6pt,
+          fit=(input)(win)(sched),
+          label={[font=\small\bfseries]above:Host (CPU)}] {};
+    \node[draw, dashed, fill=blue!5, inner sep=6pt,
+          fit=(snap)(dp)(fuse)(cons)(queue),
+          label={[font=\small\bfseries, anchor=north west]south west:GPU (one thread block per window)}] {};
+  \end{scope}
+\end{tikzpicture}
+\Description{Block diagram. On the CPU, input reads go to a window
+partitioner and a batch scheduler. On the GPU, a work queue hands windows to
+thread blocks; each block picks a group of k reads, aligns them in parallel,
+fuses them into the graph, repeats until all reads are fused, and outputs the
+consensus.}
+\caption{Overview of ParaPOA. (A) spreads windows evenly over the GPU,
+(B) parallelizes each alignment, and (C) aligns $k$ reads of a window at the
+same time.}
+\label{fig:arch}
+\end{figure*}
+
+\textbf{CPU side.}
+The CPU splits the input into windows, as Racon does. It estimates the cost of
+each window from its number of reads and their lengths, groups windows into
+batches that fit in GPU memory, and sorts each batch so that the largest
+windows start first.
+
+\textbf{(A) Across windows: dynamic scheduling.}
+Each window is handled by one GPU thread block. A simple design launches one
+block per window, but then the GPU waits for the few slowest blocks at the end.
+Instead, we launch a fixed number of \emph{persistent} blocks. Each block takes
+the next window from a shared queue (using an atomic counter) as soon as it
+finishes its current one. Together with largest-first ordering, this keeps all
+streaming multiprocessors (SMs) busy until the batch ends.
+
+\textbf{(B) Inside one alignment: parallel DP.}
+Nodes are processed in topological order, so a node is computed only after all
+its predecessors. We use two sources of parallelism:
+\begin{itemize}
+  \item \textbf{Within a row.} For one node, the match and deletion scores of
+        all read positions come from the predecessor rows, so all threads can
+        compute them at once. The insertion score depends on the left
+        neighbor: $H[v][j] = \max(T[j],\, H[v][j{-}1] + g)$, where $T[j]$ is
+        the best of the other two scores and $g$ is the gap penalty. This is a
+        running maximum along the row, so we compute it with a parallel prefix
+        scan using warp shuffle instructions instead of a serial loop.
+  \item \textbf{Across rows.} Nodes at the same depth of the DAG do not depend
+        on each other, so different warps can compute their rows at the same
+        time. This helps when the graph has many branches.
+\end{itemize}
+To save memory, we only compute cells near the expected alignment path
+(adaptive banding, as in abPOA~\cite{gao2021abpoa}) and store scores as 16-bit
+integers. We will also compare keeping DP rows in registers, shared memory, or
+global memory.
+
+\textbf{(C) Across reads: snapshot-parallel POA (main idea).}
+Standard POA aligns read $i$ to the graph produced by read $i{-}1$
+(Figure~\ref{fig:snapshot}, top). We instead split the reads of a window into
+groups of $k$. All reads in a group are aligned at the same time against the
+same \emph{snapshot} of the graph, each by its own warp. Their alignment paths
+are then fused into the graph one by one (Figure~\ref{fig:snapshot}, bottom).
+Because POA never deletes nodes or edges, every path is still valid when it
+is fused.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    al/.style={draw, fill=blue!20, minimum height=0.5cm, inner sep=0pt,
+               anchor=west, font=\footnotesize},
+    fu/.style={draw, fill=orange!50, minimum height=0.5cm, inner sep=0pt,
+               anchor=west, font=\scriptsize},
+    x=1.25cm]
+  % Sequential POA
+  \node[anchor=east, align=right, font=\footnotesize] at (-0.1,0)
+       {Standard POA\\(one read at a time)};
+  \foreach \i in {1,...,4} {
+    \pgfmathsetmacro{\s}{(\i-1)*1.4}
+    \node[al, minimum width=1.1*1.25cm] at (\s,0) {align r\i};
+    \node[fu, minimum width=0.3*1.25cm] at (\s+1.1,0) {F};
+  }
+  % Snapshot-parallel POA, k = 2
+  \node[anchor=east, align=right, font=\footnotesize] at (-0.1,-1.35)
+       {Snapshot-parallel\\POA ($k=2$)};
+  \foreach \g/\a/\b in {0/1/2, 1/3/4} {
+    \pgfmathsetmacro{\s}{\g*1.7}
+    \node[al, minimum width=1.1*1.25cm] at (\s,-1.05) {align r\a};
+    \node[al, minimum width=1.1*1.25cm] at (\s,-1.65) {align r\b};
+    \node[fu, minimum width=0.3*1.25cm] at (\s+1.1,-1.35) {F};
+    \node[fu, minimum width=0.3*1.25cm] at (\s+1.4,-1.35) {F};
+  }
+  \node[font=\scriptsize] at (0.55,-2.15) {both use $G_0$};
+  \node[font=\scriptsize] at (2.25,-2.15) {both use $G_2$};
+  % time saved
+  \draw[dashed, gray] (3.4,-2.0) -- (3.4,-0.4);
+  \draw[dashed, gray] (5.6,-2.0) -- (5.6,0.35);
+  \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}] (3.4,-1.35) --
+       node[above, font=\footnotesize] {time saved} (5.6,-1.35);
+  \draw[-{Stealth[length=1.6mm]}] (0,-2.5) -- (5.8,-2.5)
+       node[right, font=\footnotesize] {time};
+\end{tikzpicture}}
+\Description{Timeline comparison. Top: standard POA aligns and fuses reads
+r1 to r4 one after another. Bottom: snapshot-parallel POA with k equal to 2
+aligns r1 and r2 at the same time against graph G0, fuses both, then aligns
+r3 and r4 at the same time against G2, finishing much earlier.}
+\caption{Standard POA versus snapshot-parallel POA with $k=2$. Blue boxes are
+DP alignments, which take most of the time; orange boxes (F) fuse one read
+into the graph. Reads in the same group are aligned against the same graph
+snapshot, so their alignments run in parallel.}
+\label{fig:snapshot}
+\end{figure}
+
+The DP takes almost all the time, while fusing a read only walks along its
+path. So running the DP of $k$ reads in parallel can give up to about $k$
+times more parallel work per window. The risk is accuracy: reads in the same
+group cannot see each other's new nodes, so two reads may add the same base as
+two separate nodes. This splits the votes for that base and may change the
+consensus. We will study three ways to control this:
+\begin{itemize}
+  \item \textbf{Group size $k$}: from $k=1$ (identical to standard POA) up to
+        the number of reads in the window.
+  \item \textbf{Adaptive groups}: add the first few reads one by one until the
+        graph stops changing much, then increase $k$.
+  \item \textbf{Duplicate merging}: after each group, merge nodes that hold
+        the same base and connect to the same neighbors.
+\end{itemize}
+Our hypothesis is that once the graph is stable, new reads rarely add new
+nodes, so a moderate $k$ gives a large speedup with almost the same consensus.
+Testing this hypothesis is the main research goal of the project.
+
+%% ---------------------------------------------------------------------------
+%% 6. Language Selection
+%% ---------------------------------------------------------------------------
+\section{Language Selection}
+
+\begin{itemize}
+  \item \textbf{CUDA 12.4} for all GPU code. The three levels of parallelism
+        map directly onto CUDA: one window per thread block, one read (or one
+        DAG level) per warp, and one DP cell per thread. CUDA also provides
+        what our design needs: warp shuffles for the prefix scan, shared
+        memory for DP rows, and atomics for the work queue.
+  \item \textbf{C++17} for the CPU side: reading input, splitting windows,
+        scheduling batches, and a sequential POA that serves as the
+        correctness reference. The CPU and GPU code can share the same data
+        structures.
+  \item \textbf{OpenMP} for a multi-threaded CPU baseline that processes
+        windows in parallel on all 24 hardware threads. This makes the GPU
+        comparison fair, because we compare against a parallel CPU version
+        and not only a single thread.
+\end{itemize}
+We write all POA code ourselves and use no library that already parallelizes
+POA. Existing tools (spoa, abPOA, cudapoa) are used only as baselines.
+
+%% ---------------------------------------------------------------------------
+%% 7. Related Work
+%% ---------------------------------------------------------------------------
+\section{Related Work}
+
+\textbf{POA on CPUs.}
+Lee et al.~\cite{lee2002poa} proposed POA for multiple sequence alignment.
+Racon~\cite{vaser2017racon} uses POA, through its SIMD library spoa, to polish
+long-read assemblies, and Medaka~\cite{medaka} also uses POA in parts of its
+consensus workflow. abPOA~\cite{gao2021abpoa} makes the DP faster with SIMD
+and by computing only a band of the table. All of them speed up a single
+alignment on the CPU and still add reads one at a time.
+
+\textbf{Alignment on GPUs.}
+GASAL2~\cite{ahmed2019gasal2} and LOGAN~\cite{zeni2020logan} align pairs of
+sequences on GPUs and show that GPU speed depends strongly on batching and
+load balancing. The closest work to ours is cudapoa in NVIDIA
+GenomeWorks~\cite{genomeworks}, which runs one POA per thread block. Like the
+CPU tools, it adds the reads of a window one at a time.
+
+\textbf{Parallel DP rows.}
+Farrar's striped Smith--Waterman~\cite{farrar2007striped} handles the
+left-neighbor dependency of the insertion score on SIMD units with a
+correction loop. We handle the same dependency on the GPU with a prefix scan.
+
+\textbf{Allowing outdated data.}
+Hogwild!~\cite{niu2011hogwild} and stale-synchronous
+parallelism~\cite{ho2013ssp} show that letting workers use slightly outdated
+data can greatly increase parallelism with little loss in quality. To our
+knowledge, this idea has not been applied to the read order of POA, which is
+the main difference between our work and existing POA tools.
+
+%% ---------------------------------------------------------------------------
+%% 8. Expected Results
+%% ---------------------------------------------------------------------------
+\section{Expected Results}
+\label{sec:eval}
+
+\textbf{Platform.}
+A workstation with an Intel Xeon w5-3423 CPU (12 cores, 24 threads),
+251\,GiB of memory, and two NVIDIA RTX A6000 GPUs (48\,GB each), running
+Ubuntu 22.04 and CUDA 12.4. GPU experiments use one A6000 unless stated
+otherwise.
+
+\textbf{Datasets.}
+Simulated reads from Badread~\cite{wick2019badread}, which lets us set the
+number of reads, read length, and error rate separately, plus one public real
+ONT dataset of a bacterial genome to confirm the results on real data.
+
+\textbf{Baselines.}
+(1) our sequential CPU POA; (2) our OpenMP CPU version on 24 threads;
+(3) spoa and abPOA; (4) cudapoa on the same GPU.
+
+\textbf{Metrics.}
+\begin{itemize}
+  \item \textbf{Speed}: total run time, speedup over each baseline, and
+        windows processed per second.
+  \item \textbf{Scalability}: how speed changes as the number of windows,
+        reads per window, and read length grow.
+  \item \textbf{GPU efficiency}: occupancy, memory throughput, and warp
+        efficiency, measured with Nsight Compute.
+  \item \textbf{Load balance}: the spread of run times across thread blocks,
+        with and without the work queue.
+  \item \textbf{Accuracy}: identity of the consensus to the reference genome,
+        and edit distance to the consensus of standard POA, for each $k$.
+\end{itemize}
+
+\textbf{Expected outcomes.}
+We expect that (1) the GPU version is clearly faster than the 24-thread CPU
+version on large batches; (2) the work queue shortens the time spent waiting
+for the slowest windows; and (3) snapshot-parallel POA adds further speedup
+that grows with the number of reads per window, while keeping accuracy close
+to standard POA for moderate $k$. If accuracy drops too much, we will report
+when and why it happens, which is still a useful result for future POA tools.
+
+%% ---------------------------------------------------------------------------
+%% 9. Timetable
+%% ---------------------------------------------------------------------------
+\section{Timetable}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Dates} & \textbf{Milestone} \\
+\midrule
+Oct 29         & Proposal submission \\
+Oct 30--Nov 5  & Sequential POA, data pipeline, profiling \\
+Nov 6--Nov 12  & OpenMP CPU baseline; baselines set up \\
+Nov 13--Nov 19 & Basic GPU kernel (one block per window) \\
+Nov 20--Nov 26 & Parallel DP optimizations (B) \\
+Nov 27--Dec 3  & Work queue (A) and snapshot-parallel POA (C) \\
+Dec 4--Dec 17  & Experiments, analysis, presentation \\
+Dec 18--Dec 28 & Final report and source code \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The course assigns the presentation date; we will adjust the schedule so that
+the main results are ready before it.
+
+\textbf{Tentative division of work.}
+Dong Cheng-En: GPU DP kernel and its optimizations (B).
+[Member 2]: CPU side, baselines, and the work queue (A).
+[Member 3]: snapshot-parallel POA (C) and accuracy evaluation.
+All members share the experiments, the presentation, and the report.
+
+%% ---------------------------------------------------------------------------
+%% 10. References
+%% ---------------------------------------------------------------------------
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}
