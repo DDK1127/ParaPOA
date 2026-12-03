@@ -2,9 +2,8 @@
 build/
 bin/
 
-# generated datasets and experiment output
+# generated datasets
 /data/
-/results/
 
 # LaTeX intermediates
 *.aux

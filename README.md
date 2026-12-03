@@ -97,7 +97,7 @@ Core:
 - [x] Basic GPU POA (k = 1), matching the CPU output window by window
 - [x] Snapshot-parallel POA on the GPU (k = 2)
 - [x] Graph consistency and accuracy: DAG checks, duplicate node counts, consensus accuracy
-- [ ] Benchmark and analysis: CPU sequential vs. GPU k = 1 vs. GPU k = 2 (script done, analysis left)
+- [x] Benchmark and analysis: CPU sequential vs. GPU k = 1, 2, 4, 8 (see [results](results/README.md))
 - [ ] Realistic datasets (Badread on a bacterial genome)
 
 Optional, in order of priority:

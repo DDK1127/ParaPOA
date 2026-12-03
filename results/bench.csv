@@ -1,0 +1,16 @@
+dataset,impl,k,total_s,dp_s,identity,exact_windows_pct,same_as_k1_pct,duplicate_nodes_pct
+many-windows,cpu,1,29.992,28.324,0.99817,36.5,nan,0.02
+many-windows,gpu,1,7.171,2.402,0.99817,36.5,100.0,0.02
+many-windows,gpu,2,5.336,2.374,0.99815,35.7,93.4,0.73
+many-windows,gpu,4,4.942,2.32,0.99815,35.2,86.5,1.91
+many-windows,gpu,8,4.582,2.193,0.99811,33.9,76.5,3.94
+few-windows,cpu,1,10.81,10.494,0.99616,10.0,nan,1.06
+few-windows,gpu,1,7.655,6.594,0.99616,10.0,100.0,1.06
+few-windows,gpu,2,3.924,3.317,0.99628,10.0,86.0,1.73
+few-windows,gpu,4,2.026,1.677,0.99624,12.0,68.0,3.01
+few-windows,gpu,8,1.141,0.9,0.99588,6.0,62.0,5.25
+varied-reads,cpu,1,49.44,47.538,0.99729,23.6,nan,0.24
+varied-reads,gpu,1,11.418,4.098,0.99729,23.6,100.0,0.24
+varied-reads,gpu,2,8.011,3.909,0.99726,23.5,87.8,0.97
+varied-reads,gpu,4,6.307,3.768,0.99723,23.3,77.8,2.23
+varied-reads,gpu,8,5.594,3.761,0.99701,20.0,61.1,4.49
