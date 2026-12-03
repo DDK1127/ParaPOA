@@ -62,9 +62,19 @@ python3 tools/simulate.py -o data/small --windows 100 --reads 30
 ./build/bin/poa_seq -k 4 -o data/small.k4.fa data/small.windows.txt
 ./build/bin/poa_eval data/small.k4.fa data/small.truth.fa   # accuracy vs. truth
 ./build/bin/poa_eval data/small.k4.fa data/small.k1.fa      # difference from k = 1
+
+# same on the GPU (output is identical to poa_seq with the same -k)
+./build/bin/poa_gpu -k 4 -o data/small.gpu.k4.fa data/small.windows.txt
 ```
 
-`poa_seq` prints the time spent in each stage (align, fuse, topological sort, consensus) to stderr.
+Both programs print the time spent in each stage to stderr. `--check` validates every fused path and graph.
+
+Benchmark (CPU vs. GPU with k = 1, 2, 4, 8 on three simulated datasets; writes `results/bench.csv`):
+
+```bash
+python3 tools/bench.py --device 0
+python3 tools/bench.py --quick      # small run to try it out
+```
 
 Input format:
 
@@ -83,15 +93,16 @@ Outputs and the truth file are FASTA with names `w<window_id>`.
 Core:
 
 - [x] Sequential CPU POA: graph, DP alignment, fusion, consensus
-- [ ] Datasets and correctness tests: deletions, multi-branch graphs, fixed inputs with expected outputs
-- [ ] Basic GPU POA (k = 1), matching the CPU output window by window
-- [ ] Snapshot-parallel POA on the GPU (k = 2)
-- [ ] Graph consistency and accuracy: DAG checks, duplicate node counts, consensus accuracy
-- [ ] Benchmark and analysis: CPU sequential vs. GPU k = 1 vs. GPU k = 2
+- [x] Datasets and correctness tests: deletions, multi-branch graphs, fixed inputs with expected outputs
+- [x] Basic GPU POA (k = 1), matching the CPU output window by window
+- [x] Snapshot-parallel POA on the GPU (k = 2)
+- [x] Graph consistency and accuracy: DAG checks, duplicate node counts, consensus accuracy
+- [ ] Benchmark and analysis: CPU sequential vs. GPU k = 1 vs. GPU k = 2 (script done, analysis left)
+- [ ] Realistic datasets (Badread on a bacterial genome)
 
 Optional, in order of priority:
 
-- [ ] Snapshot k = 4, 8
+- [x] Snapshot k = 4, 8
 - [ ] OpenMP CPU baseline
 - [ ] GPU work queue for load balancing across windows
 - [ ] Parallel prefix scan for the row dependency in the DP
