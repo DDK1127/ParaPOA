@@ -4,6 +4,8 @@
 
 除非另外註明，數據都來自模擬資料（`tools/simulate.py`，500 bp window，read 錯誤率約 10%），在 lab server 的 RTX A6000 上量測。
 
+下列 A6000 數據使用優化前、由單一 thread 處理 row 左向依賴的 GPU 版本。現行程式已改為 warp prefix scan；RTX 3060／WSL 的前後比較見 [results](../results/README.md#warp-prefix-scan-on-rtx-3060wsl)，兩種 GPU 的數據應分開解讀。
+
 ## 1. DP 是瓶頸
 
 CPU 版本的時間分布（2,000 個 window × 30 條 read）：

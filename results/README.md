@@ -4,6 +4,8 @@ Raw numbers: [bench.csv](bench.csv), produced by `python3 tools/bench.py --devic
 
 Setup: lab server, Intel Xeon w5-3423 (CPU runs are single-threaded), one RTX A6000, CUDA 12.4. Times are the median of 3 runs and exclude file loading. "DP" is the alignment time: `align` for the CPU, the kernel time for the GPU. Identity is measured against the simulated truth.
 
+The A6000 tables below describe the original GPU kernel with a serial left-move pass. Measurements of the current warp prefix scan on a different GPU are listed separately below.
+
 Datasets (simulated with `tools/simulate.py`, 500 bp windows, about 10% read errors):
 
 | dataset | windows | reads per window |
@@ -41,3 +43,79 @@ GPU k=1 output is identical to the CPU output in every dataset.
 - Duplicate nodes grow roughly linearly with k (about 0.5 to 1 percentage point per extra read in a group).
 - With few windows, GPU k=1 is only 1.4x faster than one CPU core: each block computes the left-move running maximum of every row with one thread, so a single alignment is slow. A parallel prefix scan would address this.
 - With many windows, the CPU side (packing, fusion, topological sort) takes about half of the GPU run time.
+
+## Warp prefix scan on RTX 3060/WSL
+
+The first implementation attempt replaces the serial left-move pass with a
+32-lane warp prefix scan. Each lane computes one column per tile, combines
+scores with shuffle offsets 1, 2, 4, 8 and 16, and carries the last score into
+the next tile. A warp synchronization makes the completed row visible before
+its successors run. Scores remain 32-bit and CPU traceback tie-breaking is
+unchanged. Each alignment now uses one warp rather than a 128-thread block.
+
+Measured on 2026-12-06 with an NVIDIA GeForce RTX 3060, driver 610.88,
+CUDA compiler 13.3.73, WSL and a Release build for architecture 86. The
+unchanged original executable was preserved before rebuilding. Each binary
+received one warm-up run; the table reports medians of five further runs,
+alternating which binary runs first. Both versions use the same existing
+input file and k. Every pair's output FASTA was compared byte for byte.
+Times exclude input loading, as reported by the POA driver. Kernel time
+includes the existing launch/synchronization timing overhead.
+
+| dataset | windows × reads | k | serial total (s) | scan total (s) | total speedup | serial kernel (s) | scan kernel (s) | kernel speedup |
+|:--|:--|--:|--:|--:|--:|--:|--:|--:|
+| few-windows | 50 × 200 | 1 | 7.115 | 2.904 | 2.45× | 5.972 | 1.849 | 3.23× |
+| few-windows | 50 × 200 | 8 | 2.353 | 0.973 | 2.42× | 2.072 | 0.703 | 2.95× |
+| many-windows, quick size | 200 × 30 | 1 | 0.965 | 0.559 | 1.73× | 0.612 | 0.218 | 2.81× |
+| many-windows, quick size | 200 × 30 | 8 | 0.769 | 0.466 | 1.65× | 0.571 | 0.270 | 2.11× |
+
+Raw measurements: [few k=1](prefix-scan-3060-few-k1.csv),
+[few k=8](prefix-scan-3060-few-k8.csv),
+[many quick k=1](prefix-scan-3060-many-quick-k1.csv),
+[many quick k=8](prefix-scan-3060-many-quick-k8.csv).
+These results demonstrate a speedup on this RTX 3060; they do not establish
+the speedup on the A6000 or on other datasets.
+
+Correctness checks include the existing unit, CPU/GPU golden and end-to-end
+tests, plus `test_gpu_align`: 1,050 complete GPU alignment paths must match
+CPU paths exactly. Its cases include branched graphs, ties, empty reads,
+read lengths around warp boundaries up to 1,025 bases, and seven scoring
+configurations including zero and positive gap scores.
+
+To compare a preserved pre-change executable with the rebuilt program:
+
+```bash
+bash tools/bench_prefix.sh build-wsl-3060/bin/poa_gpu_serial \
+  build-wsl-3060/bin/poa_gpu data/bench/few-windows.windows.txt 1 5 \
+  results/prefix-scan-3060-few-k1.csv
+```
+
+The comparison script warms up both versions, alternates their order,
+checks identical output and writes individual measurements to CSV. Preserve
+the old binary before rebuilding; the local original binary and CUDA source
+are kept in the build directory, outside the versioned source.
+
+### Full prefix-scan validation
+
+Before starting the next optimization, all three full datasets were run
+with CPU k=1 and GPU k=1,2,4,8, using three timing repetitions per
+configuration. See [full prefix32 measurements](bench-3060-prefix32-full.csv).
+
+| dataset | CPU k=1 total (s) | GPU k=1 | GPU k=2 | GPU k=4 | GPU k=8 |
+|:--|--:|--:|--:|--:|--:|
+| many-windows (2,000 × 30) | 22.301 | 5.164 | 3.835 | 3.138 | 2.625 |
+| few-windows (50 × 200) | 7.279 | 2.819 | 1.515 | 1.083 | 0.935 |
+| varied-reads (1,000 × 5–120) | 33.767 | 7.767 | 5.360 | 4.467 | 3.537 |
+
+The [strict validation matrix](validation-3060-prefix32.csv) covers seven
+datasets (two fixed, two quick, three full) at k=1,2,4,8: all 28 combinations
+passed graph/path checks with `--check`, CPU/GPU FASTA equality and truth
+evaluation. Both CUDA CTest (5/5) and CPU-only CTest (3/3) passed.
+`tools/validate_gpu.sh` reproduces the matrix. `--reuse-cpu` can reuse its
+CPU references for GPU-only changes after checking input hashes; regenerate
+references whenever CPU alignment/fusion behavior changes. Set
+`PARAPOA_DATA_DIR` if generated data is kept outside the checkout.
+
+Generated build files, simulated inputs and local CPU reference caches are
+kept in a system temporary directory during further work. Only sources,
+tests, documentation and comparison CSVs are versioned.

@@ -12,7 +12,9 @@ namespace poa::gpu {
 namespace {
 
 constexpr int kNegInf = INT_MIN / 2;
-constexpr int kThreads = 128;
+// One full warp owns an alignment. Warp shuffles resolve the left-move
+// dependency without block-wide barriers or a serial pass over the row.
+constexpr int kThreads = 32;
 
 #define CUDA_CHECK(call)                                                                  \
     do {                                                                                  \
@@ -45,9 +47,10 @@ struct TaskDesc {
 //
 // Each row is computed in two steps:
 //   1. diagonal and up moves: read predecessor rows only, so every column is
-//      independent and the threads of the block split the columns;
-//   2. left move: a running maximum along the row, done by one thread here
-//      (a parallel prefix scan can replace it).
+//      independent and the lanes split the columns;
+//   2. left move: a warp-wide prefix maximum, with the last score carried
+//      between consecutive tiles of 32 columns. For an offset d, the scan
+//      combines a score with the score d columns left plus d * gap.
 // Thread 0 then does the traceback with the same tie-breaking as the CPU.
 //
 // Output pairs are (row, pos): row 0 means "no node" (insertion) and pos -1
@@ -59,12 +62,13 @@ __global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, cons
     const TaskDesc t = tasks[blockIdx.x];
     const GraphDesc g = graphs[t.graph];
     const int cols = t.len + 1;
+    const int lane = static_cast<int>(threadIdx.x);
     const char* read = reads + t.read_off;
     int* Hb = H + t.h_off;
     auto row = [&](int r) { return Hb + static_cast<long long>(r) * cols; };
 
     for (int j = threadIdx.x; j < cols; j += blockDim.x) Hb[j] = j * gap;
-    __syncthreads();
+    __syncwarp();
 
     for (int r = 1; r <= g.n; ++r) {
         const int node = g.node_off + r - 1;
@@ -72,26 +76,32 @@ __global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, cons
         const int p0 = pred_off[node], p1 = pred_off[node + 1];
         int* cur = row(r);
 
-        for (int j = threadIdx.x; j < cols; j += blockDim.x) {
-            const int s = (j > 0 && b == read[j - 1]) ? match : mismatch;
+        int carry = kNegInf;
+        for (int first = 0; first < cols; first += kThreads) {
+            const int j = first + lane;
             int v = kNegInf;
-            for (int q = p0; q < p1; ++q) {
-                const int* prev = row(preds[q]);
-                int c = prev[j] + gap;
-                if (j > 0) c = max(c, prev[j - 1] + s);
-                v = max(v, c);
+            if (j < cols) {
+                const int s = (j > 0 && b == read[j - 1]) ? match : mismatch;
+                for (int q = p0; q < p1; ++q) {
+                    const int* prev = row(preds[q]);
+                    int c = prev[j] + gap;
+                    if (j > 0) c = max(c, prev[j - 1] + s);
+                    v = max(v, c);
+                }
             }
-            cur[j] = v;
-        }
-        __syncthreads();
-        if (threadIdx.x == 0) {
-            int run = cur[0];
-            for (int j = 1; j < cols; ++j) {
-                run = max(cur[j], run + gap);
-                cur[j] = run;
+
+#pragma unroll
+            for (int offset = 1; offset < kThreads; offset *= 2) {
+                const int left = __shfl_up_sync(0xffffffffu, v, offset);
+                if (lane >= offset) v = max(v, left + offset * gap);
             }
+            if (first > 0) v = max(v, carry + (lane + 1) * gap);
+            if (j < cols) cur[j] = v;
+            carry = __shfl_sync(0xffffffffu, v, kThreads - 1);
         }
-        __syncthreads();
+        // Predecessors of the next graph node can include any earlier row.
+        // All stores in this row must be visible before that node is read.
+        __syncwarp();
     }
 
     if (threadIdx.x != 0) return;

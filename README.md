@@ -105,7 +105,7 @@ Optional, in order of priority:
 - [x] Snapshot k = 4, 8
 - [ ] OpenMP CPU baseline
 - [ ] GPU work queue for load balancing across windows
-- [ ] Parallel prefix scan for the row dependency in the DP
+- [x] Parallel prefix scan for the row dependency in the DP (warp shuffles; see [measurements](results/README.md#warp-prefix-scan-on-rtx-3060wsl))
 - [ ] 16-bit DP scores
 - [ ] Adaptive group size
 - [ ] Adaptive banding

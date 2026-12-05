@@ -149,7 +149,7 @@ POA 的三個平行層級：
 | 層級 | 現有做法 | 難點 | ParaPOA |
 |:--|:--|:--|:--|
 | (A) 跨 window | Racon（CPU）、cudapoa（GPU） | window 大小不一 → load imbalance | 所有 window 一起推進，每個 alignment 一個 block |
-| (B) 一張 DP 表內部 | spoa、abPOA（SIMD）、GPU anti-diagonal | row 依賴所有前驅；左邊那格是序列依賴 | block 內的 threads 分工算同一個 row；左邊依賴目前由一個 thread 做 |
+| (B) 一張 DP 表內部 | spoa、abPOA（SIMD）、GPU anti-diagonal | row 依賴所有前驅；左邊那格是序列依賴 | 每個 alignment 使用一個 warp；用 shuffle prefix scan 解開 row 內左向依賴 |
 | (C) 跨 read | 沒有人做 | read 必須依序加入 | snapshot-parallel POA |
 
 ## 7. Snapshot-parallel POA
