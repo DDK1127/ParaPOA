@@ -119,3 +119,89 @@ references whenever CPU alignment/fusion behavior changes. Set
 Generated build files, simulated inputs and local CPU reference caches are
 kept in a system temporary directory during further work. Only sources,
 tests, documentation and comparison CSVs are versioned.
+
+## Packed 16-bit DP scores
+
+The default `--score-bits auto` uses int16 storage when
+`(|V| + read_length) * max(abs(match), abs(mismatch), abs(gap)) <= 32767`.
+This conservative bound covers every DP path. Its calculation widens the
+scoring parameters before taking absolute values. Unsafe tasks use the
+existing int32 kernel; `--score-bits 32` selects that kernel explicitly.
+DP arithmetic and traceback comparisons remain int32 in both modes.
+
+The compact kernel reads/writes two adjacent scores in one aligned 32-bit
+word. Each lane resolves a local pair, scans the pairs' right endpoints,
+then resolves the left endpoints from the preceding lane. A tile covers
+64 columns. Rows with an odd column count have one extra padding cell;
+that padding is included in the byte budget and initialized. The inactive
+precision's buffer is released before allocating the other precision, so
+mixed batches share the same memory budget.
+
+The first attempt, which used scalar int16 transfers, was slower. The
+second attempt added paired transfers and improved time. Both trials use
+one warm-up per mode followed by five paired repetitions with alternating
+execution order and identical FASTA output:
+
+| attempt | int32 total (s) | int16 total (s) | int32 kernel (s) | int16 kernel (s) | outcome |
+|:--|--:|--:|--:|--:|:--|
+| scalar int16 | 2.802 | 3.159 | 1.821 | 2.166 | slower; rejected |
+| paired int16 | 2.729 | 2.400 | 1.798 | 1.473 | 1.14× total, 1.22× kernel |
+
+Raw trials: [attempt 1](scores16-3060-attempt1-few-k1.csv),
+[attempt 2](scores16-3060-attempt2-few-k1.csv).
+
+Peak DP allocation for the same few-windows k=1 workload changed from
+253,762,908 to 127,008,138 bytes, a 49.95% reduction including row padding.
+For larger workloads the compact kernel can fit more tasks per batch, so
+the peak allocation can stay near the byte budget while batch counts fall.
+These measurements describe DP storage; graph, read, traceback and runtime
+allocations also consume GPU memory.
+
+The complete comparison uses the same RTX 3060/WSL Release setup, all three
+full datasets and k=1,2,4,8. Each configuration receives one warm-up and
+three further repetitions in each mode, with alternating execution order
+and a byte-for-byte FASTA comparison after every pair.
+Raw measurements are in [the full score-storage matrix](bench-3060-scores16-full.csv).
+
+All 12 configurations improved total time and kernel time. Medians are
+listed below; the [summary CSV](bench-3060-scores16-summary.csv) also records
+kernel times, allocated DP capacity and batch counts.
+
+| dataset | k | int32 total (s) | int16 total (s) | total speedup | kernel speedup |
+|:--|--:|--:|--:|--:|--:|
+| many-windows | 1 | 5.094 | 4.282 | 1.19× | 1.85× |
+| many-windows | 2 | 3.849 | 3.205 | 1.20× | 1.63× |
+| many-windows | 4 | 3.107 | 2.632 | 1.18× | 1.53× |
+| many-windows | 8 | 2.605 | 1.904 | 1.37× | 1.91× |
+| few-windows | 1 | 2.674 | 2.352 | 1.14× | 1.21× |
+| few-windows | 2 | 1.493 | 1.292 | 1.16× | 1.26× |
+| few-windows | 4 | 1.049 | 0.765 | 1.37× | 1.57× |
+| few-windows | 8 | 0.878 | 0.583 | 1.51× | 1.81× |
+| varied-reads | 1 | 7.690 | 6.553 | 1.17× | 1.61× |
+| varied-reads | 2 | 5.361 | 4.239 | 1.26× | 1.80× |
+| varied-reads | 4 | 4.459 | 3.189 | 1.40× | 1.90× |
+| varied-reads | 8 | 3.607 | 2.876 | 1.25× | 1.56× |
+
+The expanded GPU alignment test compares 2,437 complete CPU/GPU paths in
+automatic and forced-int32 modes. Cases include scores above 32,767 and
+below -32,768, mixed-precision batches, a small explicit byte budget, and
+padded rows. CUDA CTest (5/5), CPU-only CTest (3/3) and the GPU smoke kernel
+also passed. Timed results here are specific to this RTX 3060; A6000
+measurements remain to be collected.
+
+The [final strict matrix](validation-3060-scores16.csv) passed all 28
+dataset/k combinations with `--check`. Its CPU/GPU equality, window counts
+and truth identity values exactly match the prefix32 validation matrix.
+CPU references were reused after input-hash checks; CPU alignment and
+fusion behavior were unchanged.
+
+To rerun using generated inputs from the standard benchmark:
+
+```bash
+bash tools/bench_scores_all.sh build/bin/poa_gpu data 3 results/scores.csv
+bash tools/validate_gpu.sh build build/cpu-reference results/validation.csv
+```
+
+`tools/bench_scores.sh` also accepts a single dataset/k combination. All
+benchmark scripts accept an external executable or data directory, and
+strict validation accepts generated data through `PARAPOA_DATA_DIR`.

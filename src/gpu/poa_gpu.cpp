@@ -1,6 +1,7 @@
 // POA consensus with the DP alignment on the GPU.
 //
-// Usage: poa_gpu [-k K] [-m M] [-x X] [-g G] [-o out.fa] [--check] [-d GPU] windows.txt
+// Usage: poa_gpu [-k K] [-m M] [-x X] [-g G] [-o out.fa] [--check]
+//                [-d GPU] [--score-bits auto|32] windows.txt
 //
 // All windows advance together: in each step, the next K reads of every
 // window are aligned on the GPU in one batch (K reads of a window share one
@@ -25,7 +26,9 @@ int main(int argc, char** argv) {
     poa::Options opt = poa::ParseOptions(argc, argv, "poa_gpu", true);
 
     try {
-        poa::gpu::Aligner aligner(opt.device, opt.sc);
+        poa::gpu::AlignerOptions gpu_options;
+        if (opt.score_bits == 32) gpu_options.score_storage = poa::gpu::ScoreStorage::Int32;
+        poa::gpu::Aligner aligner(opt.device, opt.sc, gpu_options);
 
         auto t0 = Clock::now();
         std::vector<poa::Window> windows = poa::ReadWindows(opt.in_path);
@@ -125,6 +128,9 @@ int main(int argc, char** argv) {
                      a.kernel, static_cast<double>(a.cells), a.cells / a.kernel / 1e6, a.d2h, a.unpack,
                      fuse, 100 * fuse / run, sort, 100 * sort / run, consensus, 100 * consensus / run,
                      run);
+        std::fprintf(stderr, "scores    %lld int16 / %lld int32 tasks; peak DP %zu bytes\n",
+                     static_cast<long long>(a.tasks16), static_cast<long long>(a.tasks32),
+                     a.peak_dp_bytes);
         stats.Print();
     } catch (const poa::gpu::NoGpuError& e) {
         std::fprintf(stderr, "poa_gpu: %s\n", e.what());

@@ -65,6 +65,9 @@ python3 tools/simulate.py -o data/small --windows 100 --reads 30
 
 # same on the GPU (output is identical to poa_seq with the same -k)
 ./build/bin/poa_gpu -k 4 -o data/small.gpu.k4.fa data/small.windows.txt
+
+# force 32-bit scores for a comparison; default auto uses safe 16-bit tables
+./build/bin/poa_gpu --score-bits 32 -k 4 -o data/small.gpu32.k4.fa data/small.windows.txt
 ```
 
 Both programs print the time spent in each stage to stderr. `--check` validates every fused path and graph.
@@ -106,7 +109,7 @@ Optional, in order of priority:
 - [ ] OpenMP CPU baseline
 - [ ] GPU work queue for load balancing across windows
 - [x] Parallel prefix scan for the row dependency in the DP (warp shuffles; see [measurements](results/README.md#warp-prefix-scan-on-rtx-3060wsl))
-- [ ] 16-bit DP scores
+- [x] 16-bit DP scores (packed storage, int32 arithmetic and automatic overflow fallback)
 - [ ] Adaptive group size
 - [ ] Adaptive banding
 - [ ] Duplicate node merging

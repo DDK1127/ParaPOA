@@ -6,6 +6,8 @@
 
 下列 A6000 數據使用優化前、由單一 thread 處理 row 左向依賴的 GPU 版本。現行程式已改為 warp prefix scan；RTX 3060／WSL 的前後比較見 [results](../results/README.md#warp-prefix-scan-on-rtx-3060wsl)，兩種 GPU 的數據應分開解讀。
 
+GPU 也支援 packed 16-bit DP scores：在可保證分數範圍安全時，每次存取兩個 16-bit 分數；DP 運算仍使用 32-bit。長 read 或大 scoring 參數超出保守範圍時自動使用 32-bit。配置量與完整矩陣比較見 [16-bit 結果](../results/README.md#packed-16-bit-dp-scores)。
+
 ## 1. DP 是瓶頸
 
 CPU 版本的時間分布（2,000 個 window × 30 條 read）：

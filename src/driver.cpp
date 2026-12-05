@@ -16,7 +16,10 @@ namespace {
                  "  -m/-x/-g  match / mismatch / gap scores (default 3 / -5 / -4)\n"
                  "  -o FILE   output FASTA (default stdout)\n"
                  "  --check   validate every fused path and graph (slow)\n%s",
-                 prog, gpu ? " [-d GPU]" : "", gpu ? "  -d GPU    device index (default 0)\n" : "");
+                 prog, gpu ? " [-d GPU] [--score-bits auto|32]" : "",
+                 gpu ? "  -d GPU    device index (default 0)\n"
+                       "  --score-bits auto|32  DP storage; auto uses safe int16, else int32\n"
+                     : "");
     std::exit(2);
 }
 
@@ -37,7 +40,12 @@ Options ParseOptions(int argc, char** argv, const char* prog, bool gpu) {
         else if (!std::strcmp(a, "-o")) o.out_path = value();
         else if (!std::strcmp(a, "--check")) o.check = true;
         else if (gpu && !std::strcmp(a, "-d")) o.device = std::atoi(value());
-        else if (a[0] == '-' || !o.in_path.empty()) Usage(prog, gpu);
+        else if (gpu && !std::strcmp(a, "--score-bits")) {
+            const char* bits = value();
+            if (!std::strcmp(bits, "auto")) o.score_bits = 0;
+            else if (!std::strcmp(bits, "32")) o.score_bits = 32;
+            else Usage(prog, gpu);
+        } else if (a[0] == '-' || !o.in_path.empty()) Usage(prog, gpu);
         else o.in_path = a;
     }
     if (o.in_path.empty() || o.k < 1) Usage(prog, gpu);

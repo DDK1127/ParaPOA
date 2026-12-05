@@ -26,6 +26,27 @@ bool Equal(const poa::Alignment& a, const poa::Alignment& b) {
            });
 }
 
+bool CheckPaths(poa::gpu::Aligner& aligner, const std::vector<poa::gpu::Task>& tasks,
+                const poa::Scoring& scoring, size_t& checked) {
+    const auto got = aligner.Align(tasks);
+    for (size_t t = 0; t < tasks.size(); ++t) {
+        const auto expected = poa::Align(*tasks[t].graph, *tasks[t].read, scoring);
+        if (!Equal(got[t], expected)) {
+            std::fprintf(stderr, "FAIL task %zu: nodes=%d length=%zu scores=%d/%d/%d\n",
+                         t, tasks[t].graph->size(), tasks[t].read->size(),
+                         scoring.match, scoring.mismatch, scoring.gap);
+            return false;
+        }
+        ++checked;
+    }
+    return true;
+}
+
+bool Require(bool condition, const char* message) {
+    if (!condition) std::fprintf(stderr, "FAIL: %s\n", message);
+    return condition;
+}
+
 }  // namespace
 
 int main() {
@@ -73,23 +94,75 @@ int main() {
 
         const poa::Scoring scorings[] = {{3, -5, -4}, {1, -1, -1}, {5, -7, -2},
                                         {0, 0, 0},   {2, -3, 0},  {3, -5, 1},
-                                        {-1, -3, -2}};
+                                        {-1, -3, -2}, {1000, -5000, -4000}};
         size_t checked = 0;
         for (const auto& scoring : scorings) {
-            poa::gpu::Aligner aligner(0, scoring);
-            const auto got = aligner.Align(tasks);
-            for (size_t t = 0; t < tasks.size(); ++t) {
-                const auto expected = poa::Align(*tasks[t].graph, *tasks[t].read, scoring);
-                if (!Equal(got[t], expected)) {
-                    std::fprintf(stderr,
-                                 "FAIL task %zu: nodes=%d length=%zu scores=%d/%d/%d\n",
-                                 t, tasks[t].graph->size(), tasks[t].read->size(),
-                                 scoring.match, scoring.mismatch, scoring.gap);
+            for (auto storage : {poa::gpu::ScoreStorage::Auto, poa::gpu::ScoreStorage::Int32}) {
+                poa::gpu::Aligner aligner(0, scoring, {storage});
+                if (!CheckPaths(aligner, tasks, scoring, checked)) return 1;
+                const int64_t expected16 = storage == poa::gpu::ScoreStorage::Auto &&
+                                           scoring.match != 1000 ? tasks.size() : 0;
+                if (!Require(aligner.stats().tasks16 == expected16 &&
+                             aligner.stats().tasks32 == static_cast<int64_t>(tasks.size()) - expected16,
+                             "normal scores use int16; large scores and forced int32 use int32"))
                     return 1;
-                }
-                ++checked;
             }
         }
+
+        // Cross the conservative int16 bound, then switch back to compact
+        // storage. The 10,000-base case also has a score below INT16_MIN.
+        poa::Graph small;
+        small.Fuse("A", {});
+        small.TopoSort();
+        const std::vector<std::string> boundary_reads = {
+            "A", std::string(6552, 'A'), std::string(6553, 'A'), "CCC", std::string(10000, 'G'), ""};
+        std::vector<poa::gpu::Task> boundary_tasks;
+        for (const auto& read : boundary_reads) boundary_tasks.push_back({&small, &read});
+        poa::gpu::Aligner mixed(0, {});
+        if (!CheckPaths(mixed, boundary_tasks, {}, checked) ||
+            !Require(mixed.stats().tasks16 == 4 && mixed.stats().tasks32 == 2,
+                     "mixed batches fall back to int32 and return to int16")) return 1;
+
+        // A matching path scores 40,000, above INT16_MAX.
+        poa::Graph positive;
+        const std::string same(400, 'A');
+        positive.Fuse(same, {});
+        positive.TopoSort();
+        const poa::Scoring high{100, -200, -40};
+        poa::gpu::Aligner overflow(0, high);
+        if (!CheckPaths(overflow, {{&positive, &same}}, high, checked) ||
+            !Require(overflow.stats().tasks32 == 1, "positive score overflow uses int32")) return 1;
+
+        // A byte budget fitting three int16 tables fits just one int32 table.
+        // This checks both precision-aware batching and actual allocation.
+        poa::Graph budget_graph;
+        const std::string budget_read(33, 'A');
+        budget_graph.Fuse(budget_read, {});
+        budget_graph.TopoSort();
+        const std::vector<poa::gpu::Task> budget_tasks(6, {&budget_graph, &budget_read});
+        const size_t table16 = 34 * 34 * sizeof(int16_t);
+        size_t compact_peak = 0;
+        for (auto storage : {poa::gpu::ScoreStorage::Auto, poa::gpu::ScoreStorage::Int32}) {
+            const bool compact = storage == poa::gpu::ScoreStorage::Auto;
+            poa::gpu::Aligner limited(0, {}, {storage, 3 * table16});
+            if (!CheckPaths(limited, budget_tasks, {}, checked) ||
+                !Require(limited.stats().batches == (compact ? 2 : 6) &&
+                         limited.stats().peak_dp_bytes <= 3 * table16,
+                         "batches respect the byte budget for both precisions")) return 1;
+            poa::gpu::Aligner unlimited(0, {}, {storage});
+            if (!CheckPaths(unlimited, budget_tasks, {}, checked)) return 1;
+            if (compact) compact_peak = unlimited.stats().peak_dp_bytes;
+            else if (!Require(unlimited.stats().peak_dp_bytes == 2 * compact_peak,
+                              "int16 allocates half the DP bytes for the same tasks")) return 1;
+        }
+        // An odd number of logical columns needs one padding cell per row.
+        // The allocation/batching calculation must include those cells too.
+        const std::string odd_columns_read(32, 'A');
+        const std::vector<poa::gpu::Task> padded_tasks(6, {&budget_graph, &odd_columns_read});
+        poa::gpu::Aligner padded(0, {}, {poa::gpu::ScoreStorage::Auto, 3 * table16});
+        if (!CheckPaths(padded, padded_tasks, {}, checked) ||
+            !Require(padded.stats().batches == 2 && padded.stats().peak_dp_bytes == 3 * table16,
+                     "padded int16 rows are included in the byte budget")) return 1;
         std::printf("PASS: %zu complete GPU/CPU alignment paths match\n", checked);
     } catch (const poa::gpu::NoGpuError& e) {
         std::fprintf(stderr, "%s\n", e.what());
