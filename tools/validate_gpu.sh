@@ -9,6 +9,10 @@ fi
 build=$1
 references=$2
 output=$3
+gpu_options=()
+if [[ -n ${PARAPOA_GPU_SCHEDULER:-} ]]; then
+    gpu_options+=(--scheduler "$PARAPOA_GPU_SCHEDULER")
+fi
 reuse=${4:-}
 if [[ -n $reuse && $reuse != --reuse-cpu ]]; then
     echo "unknown option: $reuse" >&2
@@ -47,7 +51,7 @@ for input in "${inputs[@]}"; do
             fi
             sha256sum -- "$input" > "$reference.input.sha256"
         fi
-        if ! "$build/bin/poa_gpu" --check -k "$k" -o "$workdir/gpu.fa" "$input" \
+        if ! "$build/bin/poa_gpu" "${gpu_options[@]}" --check -k "$k" -o "$workdir/gpu.fa" "$input" \
             2> "$workdir/gpu.log"; then
             cat -- "$workdir/gpu.log" >&2
             exit 1

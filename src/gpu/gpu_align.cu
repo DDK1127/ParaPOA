@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <numeric>
 #include <unordered_map>
 
 #include <cuda_runtime.h>
@@ -15,6 +16,8 @@ constexpr int kNegInf = INT_MIN / 2;
 // One full warp owns an alignment. Warp shuffles resolve the left-move
 // dependency without block-wide barriers or a serial pass over the row.
 constexpr int kThreads = 32;
+constexpr int kQueueThreads = 128;
+constexpr int kQueueWarps = kQueueThreads / kThreads;
 
 #define CUDA_CHECK(call)                                                                  \
     do {                                                                                  \
@@ -61,7 +64,8 @@ size_t TableColumns(size_t read_length, bool compact) {
     return compact ? cols + (cols & 1) : cols;
 }
 
-// One thread block per task. The DP table has rows 0..n (row 0 is the
+// One warp per task. A static block has one warp; a queue block has four
+// independent workers. The DP table has rows 0..n (row 0 is the
 // virtual start) and columns 0..len, as in poa::Align.
 //
 // Each row is computed in two steps:
@@ -71,25 +75,25 @@ size_t TableColumns(size_t read_length, bool compact) {
 //      between tiles. Int32 uses 32 columns per tile. Int16 packs two cells
 //      per lane into aligned words, scans their right endpoints and resolves
 //      their left endpoints from the preceding lane, giving 64-column tiles.
-// Thread 0 then does the traceback with the same tie-breaking as the CPU.
+// Lane zero then does the traceback with the same tie-breaking as the CPU.
 //
 // Output pairs are (row, pos): row 0 means "no node" (insertion) and pos -1
 // means "no read base" (deletion). They are written end to start.
 template <class Score>
-__global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, const char* base,
+__device__ __forceinline__ void AlignTask(const GraphDesc* graphs, TaskDesc t, int task_id,
+                            const char* base,
                             const char* sink, const int* pred_off, const int* preds,
                             const char* reads, Score* H, int2* out, int* out_len, int match,
                             int mismatch, int gap) {
-    const TaskDesc t = tasks[blockIdx.x];
     const GraphDesc g = graphs[t.graph];
     const int cols = t.len + 1;
     const int stride = sizeof(Score) == sizeof(int16_t) ? cols + (cols & 1) : cols;
-    const int lane = static_cast<int>(threadIdx.x);
+    const int lane = static_cast<int>(threadIdx.x) & (kThreads - 1);
     const char* read = reads + t.read_off;
     Score* Hb = H + t.h_off;
     auto row = [&](int r) { return Hb + static_cast<long long>(r) * stride; };
 
-    for (int j = threadIdx.x; j < stride; j += blockDim.x)
+    for (int j = lane; j < stride; j += kThreads)
         Hb[j] = j < cols ? static_cast<Score>(j * gap) : 0;
     __syncwarp();
 
@@ -169,7 +173,7 @@ __global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, cons
         __syncwarp();
     }
 
-    if (threadIdx.x != 0) return;
+    if (lane != 0) return;
 
     int best_r = -1, best = 0;
     for (int r = 1; r <= g.n; ++r) {
@@ -221,7 +225,37 @@ __global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, cons
             break;
         }
     }
-    out_len[blockIdx.x] = cnt;
+    out_len[task_id] = cnt;
+}
+
+template <class Score, bool Queued>
+__global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, const char* base,
+                            const char* sink, const int* pred_off, const int* preds,
+                            const char* reads, Score* H, int2* out, int* out_len, int match,
+                            int mismatch, int gap, int count, int* next, long long slot_cells,
+                            const int* queue_order, int worker_count) {
+    if constexpr (!Queued) {
+        AlignTask(graphs, tasks[blockIdx.x], blockIdx.x, base, sink, pred_off, preds,
+                  reads, H, out, out_len, match, mismatch, gap);
+    } else {
+        const int lane = static_cast<int>(threadIdx.x) & (kThreads - 1);
+        const int worker = blockIdx.x * kQueueWarps + threadIdx.x / kThreads;
+        if (worker >= worker_count) return;
+        for (;;) {
+            int task_id = 0;
+            if (lane == 0) task_id = atomicAdd(next, 1);
+            task_id = __shfl_sync(0xffffffffu, task_id, 0);
+            if (task_id >= count) break;
+            task_id = queue_order[task_id];
+            TaskDesc task = tasks[task_id];
+            task.h_off = static_cast<long long>(worker) * slot_cells;
+            AlignTask(graphs, task, task_id, base, sink, pred_off, preds,
+                      reads, H, out, out_len, match, mismatch, gap);
+            // Lane zero finishes traceback after the other lanes return.
+            // Finish the whole task before reusing this worker's DP slot.
+            __syncwarp();
+        }
+    }
 }
 
 // Grow-only device buffer.
@@ -262,12 +296,15 @@ struct Aligner::Impl {
     AlignerOptions options;
     cudaDeviceProp prop{};
     size_t h_budget_bytes = 0;
+    size_t staging_budget_bytes = 0;
+    int resident16 = 0, resident32 = 0;
 
     DeviceBuffer<GraphDesc> graphs;
     DeviceBuffer<TaskDesc> tasks;
     DeviceBuffer<char> base, sink, reads;
     DeviceBuffer<int> pred_off, preds, H32, out_len;
     DeviceBuffer<int16_t> H16;
+    DeviceBuffer<int> next_task, queue_order;
     DeviceBuffer<int2> out;
 
     // Host staging, reused between batches.
@@ -275,7 +312,9 @@ struct Aligner::Impl {
     std::vector<TaskDesc> h_tasks;
     std::vector<char> h_base, h_sink, h_reads;
     std::vector<int> h_pred_off, h_preds, h_out_len;
-    std::vector<int2> h_out;
+    std::unique_ptr<int2[]> h_out;
+    size_t h_out_capacity = 0;
+    std::vector<int> h_queue_order;
 };
 
 Aligner::Aligner(int device, const Scoring& sc, const AlignerOptions& options)
@@ -290,12 +329,24 @@ Aligner::Aligner(int device, const Scoring& sc, const AlignerOptions& options)
     CUDA_CHECK(cudaGetDeviceProperties(&impl_->prop, device));
     impl_->sc = sc;
     impl_->options = options;
+    if (options.queue_workers < 0) throw std::invalid_argument("queue_workers must be nonnegative");
+    int blocks16 = 0, blocks32 = 0;
+    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &blocks16, AlignKernel<int16_t, true>, kQueueThreads, 0));
+    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &blocks32, AlignKernel<int, true>, kQueueThreads, 0));
+    impl_->resident16 = std::max(1, blocks16 * impl_->prop.multiProcessorCount * kQueueWarps);
+    impl_->resident32 = std::max(1, blocks32 * impl_->prop.multiProcessorCount * kQueueWarps);
+    stats_.resident_queue_workers = std::max(impl_->resident16, impl_->resident32);
 
     // Use up to 60% of the free memory for DP tables, so the code adapts to
     // GPUs with little memory and leaves room for other users.
     size_t free_mem = 0, total_mem = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
     impl_->h_budget_bytes = free_mem / 10 * 6;
+    impl_->staging_budget_bytes = free_mem / 4;
+    if (options.max_staging_bytes)
+        impl_->staging_budget_bytes = std::min(impl_->staging_budget_bytes, options.max_staging_bytes);
     if (options.max_dp_bytes)
         impl_->h_budget_bytes = std::min(impl_->h_budget_bytes, options.max_dp_bytes);
 }
@@ -307,28 +358,90 @@ std::string Aligner::DeviceName() const { return impl_->prop.name; }
 std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
     Impl& m = *impl_;
     std::vector<Alignment> result(tasks.size());
+    if (tasks.empty()) return result;
+    if (tasks.size() > static_cast<size_t>(INT_MAX))
+        throw std::length_error("too many GPU alignment tasks");
+
+    // Require at least two resident waves to amortize queue preparation.
+    // Small task sets keep the original one-warp-per-block grid.
+    const auto order_start = Clock::now();
+    bool queued = m.options.scheduling == Scheduling::Queue ||
+        (m.options.scheduling == Scheduling::Auto &&
+         tasks.size() >= 2 * static_cast<size_t>(stats_.resident_queue_workers));
+    if (queued && m.options.scheduling == Scheduling::Auto) {
+        size_t n16 = 0, n32 = 0, largest16 = 0, largest32 = 0;
+        uint64_t total_bytes = 0;
+        for (const auto& task : tasks) {
+            const bool compact = m.options.score_storage == ScoreStorage::Auto && FitsInt16(task, m.sc);
+            const size_t cells = (static_cast<size_t>(task.graph->size()) + 1) *
+                                 TableColumns(task.read->size(), compact);
+            if (compact) { ++n16; largest16 = std::max(largest16, cells); }
+            else { ++n32; largest32 = std::max(largest32, cells); }
+            total_bytes += cells * (compact ? sizeof(int16_t) : sizeof(int));
+        }
+        auto pool_bytes = [&](size_t count, size_t largest, int resident, size_t bytes) {
+            if (!count) return size_t(0);
+            size_t workers = std::min(count, static_cast<size_t>(resident));
+            if (m.options.queue_workers) workers = std::min(workers, static_cast<size_t>(m.options.queue_workers));
+            workers = std::min(workers, m.h_budget_bytes / bytes / largest);
+            return workers * largest * bytes;
+        };
+        // A single large outlier can otherwise inflate every worker's slot.
+        queued = pool_bytes(n16, largest16, m.resident16, sizeof(int16_t)) +
+                 pool_bytes(n32, largest32, m.resident32, sizeof(int)) <= total_bytes;
+    }
+    std::vector<size_t> order;
+    std::unordered_map<const Graph*, size_t> graph_bytes;
+    if (queued) {
+        order.resize(tasks.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_partition(order.begin(), order.end(), [&](size_t a) {
+            return m.options.score_storage == ScoreStorage::Auto && FitsInt16(tasks[a], m.sc);
+        });
+        for (const auto& task : tasks) {
+            if (graph_bytes.count(task.graph)) continue;
+            size_t predecessors = 0;
+            for (const auto& node : task.graph->nodes())
+                predecessors += std::max<size_t>(1, node.in.size());
+            graph_bytes[task.graph] = sizeof(GraphDesc) + sizeof(int) + predecessors * sizeof(int) +
+                task.graph->size() * (2 * sizeof(char) + sizeof(int));
+        }
+    }
+    auto original = [&](size_t position) { return queued ? order[position] : position; };
+    stats_.pack += Since(order_start);
 
     size_t i = 0;
     while (i < tasks.size()) {
         const bool compact = m.options.score_storage == ScoreStorage::Auto &&
-                             FitsInt16(tasks[i], m.sc);
+                             FitsInt16(tasks[original(i)], m.sc);
         const size_t score_bytes = compact ? sizeof(int16_t) : sizeof(int);
         const size_t h_budget = m.h_budget_bytes / score_bytes;
         // Greedily take tasks until the DP tables would exceed the budget.
         auto t0 = Clock::now();
         size_t j = i;
-        long long cells = 0, work = 0;
+        long long cells = 0, work = 0, max_cells = 0;
+        size_t staging_bytes = 0;
         while (j < tasks.size()) {
+            const auto& task = tasks[original(j)];
             const bool next_compact = m.options.score_storage == ScoreStorage::Auto &&
-                                      FitsInt16(tasks[j], m.sc);
+                                      FitsInt16(task, m.sc);
             if (next_compact != compact) break;
-            long long c = static_cast<long long>(tasks[j].graph->size() + 1) *
-                          TableColumns(tasks[j].read->size(), compact);
+            long long c = static_cast<long long>(task.graph->size() + 1) *
+                          TableColumns(task.read->size(), compact);
             if (static_cast<size_t>(c) > h_budget)
                 throw std::runtime_error("one alignment does not fit in GPU memory");
-            if (j > i && static_cast<size_t>(cells + c) > h_budget) break;
+            // Counting the graph for every read deliberately overestimates
+            // staging: shared snapshots are only uploaded once per batch.
+            const size_t extra = queued ? graph_bytes.at(task.graph) + sizeof(TaskDesc) + sizeof(int) +
+                task.read->size() + (task.graph->size() + task.read->size()) * sizeof(int2) : 0;
+            if (queued && extra > m.staging_budget_bytes)
+                throw std::runtime_error("one alignment's input/output exceeds GPU staging budget");
+            if (j > i && ((!queued && static_cast<size_t>(cells + c) > h_budget) ||
+                          (queued && extra > m.staging_budget_bytes - staging_bytes))) break;
             cells += c;
-            work += static_cast<long long>(tasks[j].graph->size()) * tasks[j].read->size();
+            max_cells = std::max(max_cells, c);
+            staging_bytes += extra;
+            work += static_cast<long long>(task.graph->size()) * task.read->size();
             ++j;
         }
 
@@ -344,7 +457,8 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
         long long h_off = 0;
         int out_off = 0;
         for (size_t t = i; t < j; ++t) {
-            const Graph* g = tasks[t].graph;
+            const auto& task = tasks[original(t)];
+            const Graph* g = task.graph;
             auto [it, added] = graph_id.emplace(g, static_cast<int>(m.h_graphs.size()));
             if (added) {
                 m.h_graphs.push_back({static_cast<int>(m.h_base.size()), g->size()});
@@ -358,14 +472,37 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
                     m.h_pred_off.push_back(static_cast<int>(m.h_preds.size()));
                 }
             }
-            const std::string& read = *tasks[t].read;
+            const std::string& read = *task.read;
             const int len = static_cast<int>(read.size());
             m.h_tasks.push_back({it->second, static_cast<int>(m.h_reads.size()), len, out_off, h_off});
             m.h_reads.insert(m.h_reads.end(), read.begin(), read.end());
             h_off += static_cast<long long>(g->size() + 1) * TableColumns(read.size(), compact);
             out_off += g->size() + len;
         }
+        if (queued) {
+            // Keep packing/unpacking in input order. Only the device's job
+            // list is largest-first, preserving host allocation locality.
+            m.h_queue_order.resize(j - i);
+            std::iota(m.h_queue_order.begin(), m.h_queue_order.end(), 0);
+            auto cost = [&](int task) {
+                const TaskDesc& t = m.h_tasks[task];
+                return static_cast<uint64_t>(m.h_graphs[t.graph].n) * t.len;
+            };
+            std::sort(m.h_queue_order.begin(), m.h_queue_order.end(), [&](int a, int b) {
+                const auto ca = cost(a), cb = cost(b);
+                return ca != cb ? ca > cb : a < b;
+            });
+        }
         stats_.pack += Since(t0);
+
+        int workers = static_cast<int>(j - i);
+        size_t allocated_cells = static_cast<size_t>(h_off);
+        if (queued) {
+            workers = std::min(workers, compact ? m.resident16 : m.resident32);
+            if (m.options.queue_workers) workers = std::min(workers, m.options.queue_workers);
+            workers = static_cast<int>(std::min<size_t>(workers, h_budget / max_cells));
+            allocated_cells = static_cast<size_t>(workers) * max_cells;
+        }
 
         t0 = Clock::now();
         const GraphDesc* d_graphs = m.graphs.Upload(m.h_graphs);
@@ -380,35 +517,60 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
         void* d_H;
         if (compact) {
             m.H32.Clear();
-            d_H = m.H16.Reserve(static_cast<size_t>(h_off), h_budget);
+            d_H = m.H16.Reserve(allocated_cells, h_budget);
             stats_.peak_dp_bytes = std::max(stats_.peak_dp_bytes, m.H16.cap * score_bytes);
         } else {
             m.H16.Clear();
-            d_H = m.H32.Reserve(static_cast<size_t>(h_off), h_budget);
+            d_H = m.H32.Reserve(allocated_cells, h_budget);
             stats_.peak_dp_bytes = std::max(stats_.peak_dp_bytes, m.H32.cap * score_bytes);
         }
         int2* d_out = m.out.Reserve(out_off);
         int* d_out_len = m.out_len.Reserve(j - i);
+        CUDA_CHECK(cudaMemset(d_out_len, 0xff, (j - i) * sizeof(int)));
+        int* d_next = nullptr;
+        const int* d_queue_order = nullptr;
+        if (queued) {
+            d_next = m.next_task.Reserve(1);
+            CUDA_CHECK(cudaMemset(d_next, 0, sizeof(int)));
+            d_queue_order = m.queue_order.Upload(m.h_queue_order);
+        }
         stats_.h2d += Since(t0);
 
         t0 = Clock::now();
         if (compact) {
-            AlignKernel<<<static_cast<unsigned>(j - i), kThreads>>>(
+            if (queued) AlignKernel<int16_t, true><<<(workers + kQueueWarps - 1) / kQueueWarps, kQueueThreads>>>(
                 d_graphs, d_tasks, d_base, d_sink, d_pred_off, d_preds, d_reads,
-                static_cast<int16_t*>(d_H), d_out, d_out_len, m.sc.match, m.sc.mismatch, m.sc.gap);
+                static_cast<int16_t*>(d_H), d_out, d_out_len, m.sc.match, m.sc.mismatch, m.sc.gap,
+                static_cast<int>(j - i), d_next, max_cells, d_queue_order, workers);
+            else AlignKernel<int16_t, false><<<workers, kThreads>>>(
+                d_graphs, d_tasks, d_base, d_sink, d_pred_off, d_preds, d_reads,
+                static_cast<int16_t*>(d_H), d_out, d_out_len, m.sc.match, m.sc.mismatch, m.sc.gap,
+                static_cast<int>(j - i), nullptr, 0, nullptr, 0);
         } else {
-            AlignKernel<<<static_cast<unsigned>(j - i), kThreads>>>(
+            if (queued) AlignKernel<int, true><<<(workers + kQueueWarps - 1) / kQueueWarps, kQueueThreads>>>(
                 d_graphs, d_tasks, d_base, d_sink, d_pred_off, d_preds, d_reads,
-                static_cast<int*>(d_H), d_out, d_out_len, m.sc.match, m.sc.mismatch, m.sc.gap);
+                static_cast<int*>(d_H), d_out, d_out_len, m.sc.match, m.sc.mismatch, m.sc.gap,
+                static_cast<int>(j - i), d_next, max_cells, d_queue_order, workers);
+            else AlignKernel<int, false><<<workers, kThreads>>>(
+                d_graphs, d_tasks, d_base, d_sink, d_pred_off, d_preds, d_reads,
+                static_cast<int*>(d_H), d_out, d_out_len, m.sc.match, m.sc.mismatch, m.sc.gap,
+                static_cast<int>(j - i), nullptr, 0, nullptr, 0);
         }
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaDeviceSynchronize());
         stats_.kernel += Since(t0);
 
         t0 = Clock::now();
-        m.h_out.resize(out_off);
+        if (static_cast<size_t>(out_off) > m.h_out_capacity) {
+            const size_t capacity = std::max<size_t>(out_off, m.h_out_capacity + m.h_out_capacity / 2);
+            // cudaMemcpy overwrites this buffer. Growing a vector here would
+            // copy old paths and zero new cells that are about to be replaced.
+            std::unique_ptr<int2[]> fresh(new int2[capacity]);
+            m.h_out = std::move(fresh);
+            m.h_out_capacity = capacity;
+        }
         m.h_out_len.resize(j - i);
-        CUDA_CHECK(cudaMemcpy(m.h_out.data(), d_out, out_off * sizeof(int2), cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(m.h_out.get(), d_out, out_off * sizeof(int2), cudaMemcpyDeviceToHost));
         CUDA_CHECK(cudaMemcpy(m.h_out_len.data(), d_out_len, (j - i) * sizeof(int), cudaMemcpyDeviceToHost));
         stats_.d2h += Since(t0);
 
@@ -417,13 +579,13 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
         for (size_t t = i; t < j; ++t) {
             const int cnt = m.h_out_len[t - i];
             if (cnt < 0) throw std::logic_error("GPU traceback failed");
-            const auto& order = tasks[t].graph->order();
-            const int2* o = m.h_out.data() + m.h_tasks[t - i].out_off;
-            Alignment& aln = result[t];
+            const auto& node_order = tasks[original(t)].graph->order();
+            const int2* o = m.h_out.get() + m.h_tasks[t - i].out_off;
+            Alignment& aln = result[original(t)];
             aln.resize(cnt);
             for (int q = 0; q < cnt; ++q) {
                 const int2 p = o[cnt - 1 - q];
-                aln[q] = {p.x == 0 ? -1 : order[p.x - 1], p.y};
+                aln[q] = {p.x == 0 ? -1 : node_order[p.x - 1], p.y};
             }
         }
         stats_.unpack += Since(t0);
@@ -433,6 +595,11 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
         if (compact) stats_.tasks16 += static_cast<int64_t>(j - i);
         else stats_.tasks32 += static_cast<int64_t>(j - i);
         ++stats_.batches;
+        if (queued) {
+            stats_.queued_tasks += static_cast<int64_t>(j - i);
+            ++stats_.queue_batches;
+            stats_.max_queue_workers = std::max(stats_.max_queue_workers, workers);
+        }
         i = j;
     }
     return result;

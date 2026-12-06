@@ -109,6 +109,20 @@ int main() {
             }
         }
 
+        // Queue execution reorders heterogeneous tasks and reuses a small
+        // number of DP slots. Exercise both score formats and counter reset.
+        for (auto storage : {poa::gpu::ScoreStorage::Auto, poa::gpu::ScoreStorage::Int32}) {
+            for (int workers : {1, 3, 0}) {
+                poa::gpu::Aligner queued(0, {}, {storage, 0, poa::gpu::Scheduling::Queue, workers});
+                if (!CheckPaths(queued, tasks, {}, checked) ||
+                    !CheckPaths(queued, tasks, {}, checked) ||
+                    !Require(queued.stats().queued_tasks == 2 * static_cast<int64_t>(tasks.size()),
+                             "queue executes every task on every call") ||
+                    !Require(workers == 0 || queued.stats().max_queue_workers <= workers,
+                             "queue respects the requested worker cap")) return 1;
+            }
+        }
+
         // Cross the conservative int16 bound, then switch back to compact
         // storage. The 10,000-base case also has a score below INT16_MIN.
         poa::Graph small;
@@ -122,6 +136,11 @@ int main() {
         if (!CheckPaths(mixed, boundary_tasks, {}, checked) ||
             !Require(mixed.stats().tasks16 == 4 && mixed.stats().tasks32 == 2,
                      "mixed batches fall back to int32 and return to int16")) return 1;
+        poa::gpu::Aligner mixed_queue(0, {}, {poa::gpu::ScoreStorage::Auto, 0,
+                                             poa::gpu::Scheduling::Queue, 3});
+        if (!CheckPaths(mixed_queue, boundary_tasks, {}, checked) ||
+            !Require(mixed_queue.stats().tasks16 == 4 && mixed_queue.stats().tasks32 == 2,
+                     "sorted queue preserves mixed-precision output ordering")) return 1;
 
         // A matching path scores 40,000, above INT16_MAX.
         poa::Graph positive;
@@ -132,6 +151,11 @@ int main() {
         poa::gpu::Aligner overflow(0, high);
         if (!CheckPaths(overflow, {{&positive, &same}}, high, checked) ||
             !Require(overflow.stats().tasks32 == 1, "positive score overflow uses int32")) return 1;
+        poa::gpu::Aligner overflow_queue(0, high, {poa::gpu::ScoreStorage::Auto, 0,
+                                                  poa::gpu::Scheduling::Queue, 3});
+        if (!CheckPaths(overflow_queue, {{&positive, &same}}, high, checked) ||
+            !Require(overflow_queue.stats().tasks32 == 1 && overflow_queue.stats().queued_tasks == 1,
+                     "queued positive overflow uses the int32 worker kernel")) return 1;
 
         // A byte budget fitting three int16 tables fits just one int32 table.
         // This checks both precision-aware batching and actual allocation.
@@ -141,6 +165,45 @@ int main() {
         budget_graph.TopoSort();
         const std::vector<poa::gpu::Task> budget_tasks(6, {&budget_graph, &budget_read});
         const size_t table16 = 34 * 34 * sizeof(int16_t);
+        poa::gpu::Aligner automatic_queue(0, {});
+        const size_t task_count = 2 * static_cast<size_t>(automatic_queue.stats().resident_queue_workers) + 1;
+        const std::vector<poa::gpu::Task> many_tasks(task_count, {&budget_graph, &budget_read});
+        if (!Require(automatic_queue.Align({}).empty(), "empty queue returns no alignments") ||
+            !CheckPaths(automatic_queue, many_tasks, {}, checked) ||
+            !Require(automatic_queue.stats().queued_tasks == static_cast<int64_t>(many_tasks.size()),
+                     "automatic scheduling queues task sets larger than resident capacity")) return 1;
+        const std::string outlier_read(1025, 'A');
+        auto outlier_tasks = many_tasks;
+        outlier_tasks.push_back({&graphs[2], &outlier_read});
+        poa::gpu::Aligner outlier_auto(0, {});
+        if (!CheckPaths(outlier_auto, outlier_tasks, {}, checked) ||
+            !Require(outlier_auto.stats().queued_tasks == 0,
+                     "automatic scheduling avoids an oversized pool caused by one outlier")) return 1;
+        for (auto storage : {poa::gpu::ScoreStorage::Auto, poa::gpu::ScoreStorage::Int32}) {
+            poa::gpu::Aligner pool(0, {}, {storage, 3 * table16, poa::gpu::Scheduling::Queue});
+            if (!CheckPaths(pool, budget_tasks, {}, checked) ||
+                !Require(pool.stats().batches == 1 && pool.stats().peak_dp_bytes <= 3 * table16,
+                         "queue reuses bounded DP slots across the whole task group")) return 1;
+        }
+        poa::gpu::Aligner staged(0, {}, {poa::gpu::ScoreStorage::Auto, 0,
+                                        poa::gpu::Scheduling::Queue, 3, 2048});
+        if (!CheckPaths(staged, budget_tasks, {}, checked) ||
+            !Require(staged.stats().batches == 3 && staged.stats().queued_tasks == 6,
+                     "staging-limited queue resets its counter across multiple batches")) return 1;
+        bool rejected_staging = false;
+        try {
+            poa::gpu::Aligner too_small(0, {}, {poa::gpu::ScoreStorage::Auto, 0,
+                                               poa::gpu::Scheduling::Queue, 1, 1});
+            too_small.Align(budget_tasks);
+        } catch (const std::runtime_error&) { rejected_staging = true; }
+        if (!Require(rejected_staging, "an undersized staging budget is rejected")) return 1;
+        bool rejected_dp = false;
+        try {
+            poa::gpu::Aligner too_small(0, {}, {poa::gpu::ScoreStorage::Auto, 1,
+                                               poa::gpu::Scheduling::Queue, 1});
+            too_small.Align(budget_tasks);
+        } catch (const std::runtime_error&) { rejected_dp = true; }
+        if (!Require(rejected_dp, "an undersized queue DP budget is rejected")) return 1;
         size_t compact_peak = 0;
         for (auto storage : {poa::gpu::ScoreStorage::Auto, poa::gpu::ScoreStorage::Int32}) {
             const bool compact = storage == poa::gpu::ScoreStorage::Auto;

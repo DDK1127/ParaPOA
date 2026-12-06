@@ -241,6 +241,114 @@ datasets and newly computed CPU references. See
 [clean-checkout validation](validation-3060-clean-checkout.csv). This check
 does not depend on the earlier temporary build or cached references.
 
+## GPU alignment work queue
+
+The queue schedules ready sequence-to-graph alignments from the current
+immutable snapshots. CPU fusion, topological sorting, consensus and read
+order are preserved. Windows still advance in snapshot rounds; a fully
+GPU-resident window loop remains separate work.
+
+Queue blocks contain four independent warp workers (128 threads). Lane
+zero claims a job with `atomicAdd`, and the warp processes it and finishes
+traceback before taking another job. A device job list orders estimated
+DP work (`graph nodes × read length`) largest first. Packed graph/read
+buffers and returned alignments retain the caller's task order.
+
+Each worker reuses one private DP slot sized for the largest table in its
+batch. CUDA occupancy, the selected device's SM count, the DP byte budget
+and an optional worker cap bound the pool. DP storage uses at most the
+existing 60%-of-free-memory budget. Conservative input/output estimates
+limit staging batches to a quarter of free memory and count shared graph
+storage for every task. Both budgets can be reduced through the library
+options. Mixed score formats are grouped and use the existing safe int16
+selection/int32 fallback. Host output buffers grow without copying or
+zeroing paths that the next device transfer overwrites.
+
+`--scheduler static` uses the original one-warp block per task.
+`--scheduler queue` forces persistent workers, including on small inputs.
+The default `auto` requires at least two waves of the larger score-kernel
+occupancy ceiling and a pool estimate no larger than the tasks' combined
+DP tables. Small sets and outlier-heavy sets can therefore keep the static
+grid. `--queue-workers N` caps warp workers rather than thread blocks.
+The reported maximum worker count is the configured pool size, not a
+measurement of active occupancy.
+
+### Measurements
+
+RTX 3060/WSL, CUDA 13.3.73, Release, architecture 86. Static and Auto use
+the same binary, scoring and input. Each receives one warm-up followed by
+three paired repetitions with alternating execution order and byte-identical
+FASTA checks after every pair. All 12 standard dataset/k configurations are
+included in [raw measurements](bench-3060-queue-full.csv) and the
+[summary](bench-3060-queue-summary.csv).
+
+| dataset | k | static total (s) | Auto total (s) | total speedup | kernel speedup | queued tasks |
+|:--|--:|--:|--:|--:|--:|--:|
+| many-windows | 1 | 4.328 | 4.299 | 1.01× | 1.00× | 0 |
+| many-windows | 2 | 3.199 | 2.957 | 1.08× | 1.61× | 60,000 |
+| many-windows | 4 | 2.630 | 2.305 | 1.14× | 1.71× | 60,000 |
+| many-windows | 8 | 1.848 | 1.859 | 0.99× | 1.39× | 60,000 |
+| few-windows | 1 | 2.486 | 2.342 | 1.06× | 1.04× | 0 |
+| few-windows | 2 | 1.389 | 1.387 | 1.00× | 0.99× | 0 |
+| few-windows | 4 | 0.817 | 0.828 | 0.99× | 1.00× | 0 |
+| few-windows | 8 | 0.616 | 0.616 | 1.00× | 0.99× | 0 |
+| varied-reads | 1 | 6.611 | 6.763 | 0.98× | 0.98× | 0 |
+| varied-reads | 2 | 4.231 | 4.257 | 0.99× | 1.00× | 0 |
+| varied-reads | 4 | 3.148 | 3.106 | 1.01× | 1.11× | 44,653 |
+| varied-reads | 8 | 2.817 | 2.637 | 1.07× | 1.24× | 58,701 |
+
+Rows with zero queued tasks execute the same static kernel; their timing
+differences are not attributed to the work queue. Benefits depend on the
+workload. Many-windows k=2/k=4 and varied-reads k=8 improve total time, while
+many-windows k=8 has a faster kernel and nearly unchanged total time.
+Host preparation, transfers and fusion still contribute to the total.
+
+Peak DP allocation drops from 7,070,063,920 to 1,166,817,792 bytes (83.50%)
+for many-windows k=8; batches fall from 10 to 4. Many-windows k=4 drops from
+7,070,338,248 to 1,587,999,168 bytes (77.54%), with 11 to 8 batches. These are
+DP allocations; other GPU buffers also use memory. The A6000 requires its
+own measurements.
+
+### Tuning and validation
+
+Four earlier five-repeat many-windows k=8 comparisons are retained:
+[one-warp prototype](queue-3060-attempt1-many-k8.csv),
+[device job order](queue-3060-attempt2-many-k8.csv),
+[four-warp blocks](queue-3060-attempt3-many-k8.csv), and
+[host output/pool guard](queue-3060-attempt4-many-k8.csv).
+The [earlier full matrix](bench-3060-queue-attempt4-full.csv) precedes the
+final, more conservative two-wave Auto policy. Final results above include
+all configurations, including regressions and static fallbacks.
+
+Tests cover single and partial-block worker caps (1 and 3), repeated calls,
+task reordering, mixed int16/int32 jobs, DP slot reuse, staging-limited
+batches, rejected undersized budgets, empty input and outlier fallback.
+The automatic-mode test sizes its task set from runtime occupancy so it
+adapts to different GPUs.
+
+To reproduce after building:
+
+```bash
+bash tools/bench_queue_all.sh build/bin/poa_gpu data 3 build/queue-local.csv
+PARAPOA_GPU_SCHEDULER=queue bash tools/validate_gpu.sh build build/cpu-reference build/queue-validation.csv
+PARAPOA_GPU_SCHEDULER=auto bash tools/validate_gpu.sh build build/cpu-reference build/auto-validation.csv --reuse-cpu
+```
+
+Missing simulated inputs are generated automatically. Forced queue
+validation exercises the persistent kernel even on fixed/small datasets
+where Auto selects the static grid.
+
+Final validation passed CUDA CTest (5/5), CPU-only CTest (3/3), and 8,745
+complete CPU/GPU alignment-path comparisons on this RTX 3060. The path
+test count adapts to the GPU's occupancy ceiling. The forced queue and
+Auto each passed all 28 fixed/quick/full dataset/k combinations with
+graph/path checks, CPU/GPU FASTA equality and truth evaluation:
+[forced queue](validation-3060-queue-forced.csv),
+[Auto](validation-3060-queue-auto.csv).
+Both validation matrices exactly match the pre-queue identity/window
+results. A CLI smoke check also combined forced queue, three workers,
+forced int32 and `--check`, matching CPU output.
+
 To rerun after a fresh clone and build (missing inputs are generated
 automatically from the committed simulator and seeds):
 

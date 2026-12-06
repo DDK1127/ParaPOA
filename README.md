@@ -101,9 +101,23 @@ python3 tools/simulate.py -o data/small --windows 100 --reads 30
 
 # force 32-bit scores for a comparison; default auto uses safe 16-bit tables
 ./build/bin/poa_gpu --score-bits 32 -k 4 -o data/small.gpu32.k4.fa data/small.windows.txt
+
+# compare alignment scheduling; outputs match for the same input and k
+./build/bin/poa_gpu --scheduler static -k 4 -o data/small.static.fa data/small.windows.txt
+./build/bin/poa_gpu --scheduler queue -k 4 -o data/small.queue.fa data/small.windows.txt
 ```
 
 Both programs print the time spent in each stage to stderr. `--check` validates every fused path and graph.
+
+GPU scheduling defaults to `--scheduler auto`. Large task sets can use
+persistent blocks with four independent warp workers per block. Workers
+take largest-first alignment jobs from an atomic queue and reuse private
+DP slots. Auto requires at least two waves of the occupancy ceiling and
+rejects a pool estimate larger than the tasks' combined DP tables; smaller
+or unsuitable task sets use the static grid. `--scheduler queue` forces the
+queue, and `--queue-workers N` caps the number of warp workers. Limits are
+queried from the selected GPU. CPU fusion still runs in the original read
+order after each snapshot group; the queue schedules ready alignments.
 
 Benchmark (CPU vs. GPU with k = 1, 2, 4, 8 on three simulated datasets):
 
@@ -128,6 +142,19 @@ library; no Python packages or preserved binaries are needed for the current
 references. Use `--reuse-cpu` only for later GPU-only changes with the same
 inputs. See [results](results/README.md) for rebuilding the historical serial
 baseline when reproducing the Prefix Scan comparison.
+
+To compare static scheduling with Auto and explicitly validate the queue:
+
+```bash
+bash tools/bench_queue_all.sh build/bin/poa_gpu data 3 build/queue-local.csv
+PARAPOA_GPU_SCHEDULER=queue bash tools/validate_gpu.sh build build/cpu-reference build/queue-validation.csv
+```
+
+The full queue benchmark accepts an optional final `queue` argument to
+compare forced queue scheduling instead of Auto. `tools/bench_queue.sh`
+accepts a single dataset/k. Queue timing and memory effects depend on the
+workload; [results](results/README.md#gpu-alignment-work-queue) include all
+12 standard configurations and record when Auto kept the static path.
 
 Input format:
 
@@ -157,10 +184,11 @@ Optional, in order of priority:
 
 - [x] Snapshot k = 4, 8
 - [ ] OpenMP CPU baseline
-- [ ] GPU work queue for load balancing across windows
+- [x] GPU alignment work queue (persistent warp workers, largest-first jobs and reusable DP slots)
 - [x] Parallel prefix scan for the row dependency in the DP (warp shuffles; see [measurements](results/README.md#warp-prefix-scan-on-rtx-3060wsl))
 - [x] 16-bit DP scores (packed storage, int32 arithmetic and automatic overflow fallback)
 - [ ] Adaptive group size
 - [ ] Adaptive banding
 - [ ] Duplicate node merging
 - [ ] DAG-level parallelism
+- [ ] GPU-resident window loop (fusion, topological sort and consensus)

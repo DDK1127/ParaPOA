@@ -1,6 +1,7 @@
 #include "driver.hpp"
 
 #include <cstdio>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -16,9 +17,12 @@ namespace {
                  "  -m/-x/-g  match / mismatch / gap scores (default 3 / -5 / -4)\n"
                  "  -o FILE   output FASTA (default stdout)\n"
                  "  --check   validate every fused path and graph (slow)\n%s",
-                 prog, gpu ? " [-d GPU] [--score-bits auto|32]" : "",
+                 prog, gpu ? " [-d GPU] [--score-bits auto|32] [--scheduler auto|static|queue]"
+                             " [--queue-workers N]" : "",
                  gpu ? "  -d GPU    device index (default 0)\n"
                        "  --score-bits auto|32  DP storage; auto uses safe int16, else int32\n"
+                       "  --scheduler auto|static|queue  alignment task scheduler (default auto)\n"
+                       "  --queue-workers N  cap persistent workers (default CUDA occupancy)\n"
                      : "");
     std::exit(2);
 }
@@ -45,6 +49,15 @@ Options ParseOptions(int argc, char** argv, const char* prog, bool gpu) {
             if (!std::strcmp(bits, "auto")) o.score_bits = 0;
             else if (!std::strcmp(bits, "32")) o.score_bits = 32;
             else Usage(prog, gpu);
+        } else if (gpu && !std::strcmp(a, "--scheduler")) {
+            o.scheduler = value();
+            if (o.scheduler != "auto" && o.scheduler != "static" && o.scheduler != "queue")
+                Usage(prog, gpu);
+        } else if (gpu && !std::strcmp(a, "--queue-workers")) {
+            char* end = nullptr;
+            const long long count = std::strtoll(value(), &end, 10);
+            if (*end || count <= 0 || count > INT_MAX) Usage(prog, gpu);
+            o.queue_workers = static_cast<int>(count);
         } else if (a[0] == '-' || !o.in_path.empty()) Usage(prog, gpu);
         else o.in_path = a;
     }

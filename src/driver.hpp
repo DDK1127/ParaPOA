@@ -18,11 +18,14 @@ struct Options {
     bool check = false;    // validate every graph and fused path
     int device = 0;        // GPU to use (poa_gpu only)
     int score_bits = 0;    // GPU DP storage: 0 = auto (safe int16), 32 = int32
+    std::string scheduler = "auto";
+    int queue_workers = 0;
     std::string in_path, out_path;
 };
 
 // Parses: [-k K] [-m M] [-x X] [-g G] [-o out.fa] [--check] [-d GPU] windows.txt
-// GPU mode also accepts -d GPU and --score-bits auto|32.
+// GPU mode also accepts -d GPU, --score-bits auto|32,
+// --scheduler auto|static|queue and --queue-workers N.
 // Exits with a usage message on bad input.
 Options ParseOptions(int argc, char** argv, const char* prog, bool gpu);
 

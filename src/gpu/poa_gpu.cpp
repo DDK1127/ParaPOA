@@ -1,7 +1,8 @@
 // POA consensus with the DP alignment on the GPU.
 //
 // Usage: poa_gpu [-k K] [-m M] [-x X] [-g G] [-o out.fa] [--check]
-//                [-d GPU] [--score-bits auto|32] windows.txt
+//                [-d GPU] [--score-bits auto|32]
+//                [--scheduler auto|static|queue] [--queue-workers N] windows.txt
 //
 // All windows advance together: in each step, the next K reads of every
 // window are aligned on the GPU in one batch (K reads of a window share one
@@ -28,6 +29,9 @@ int main(int argc, char** argv) {
     try {
         poa::gpu::AlignerOptions gpu_options;
         if (opt.score_bits == 32) gpu_options.score_storage = poa::gpu::ScoreStorage::Int32;
+        if (opt.scheduler == "static") gpu_options.scheduling = poa::gpu::Scheduling::Static;
+        if (opt.scheduler == "queue") gpu_options.scheduling = poa::gpu::Scheduling::Queue;
+        gpu_options.queue_workers = opt.queue_workers;
         poa::gpu::Aligner aligner(opt.device, opt.sc, gpu_options);
 
         auto t0 = Clock::now();
@@ -132,6 +136,9 @@ int main(int argc, char** argv) {
                      static_cast<long long>(a.tasks16), static_cast<long long>(a.tasks32),
                      a.peak_dp_bytes);
         stats.Print();
+        std::fprintf(stderr, "scheduler %s; %lld queued tasks in %lld batches; max workers %d\n",
+                     opt.scheduler.c_str(), static_cast<long long>(a.queued_tasks),
+                     static_cast<long long>(a.queue_batches), a.max_queue_workers);
     } catch (const poa::gpu::NoGpuError& e) {
         std::fprintf(stderr, "poa_gpu: %s\n", e.what());
         return 77;

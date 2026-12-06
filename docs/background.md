@@ -148,7 +148,7 @@ POA 的三個平行層級：
 
 | 層級 | 現有做法 | 難點 | ParaPOA |
 |:--|:--|:--|:--|
-| (A) 跨 window | Racon（CPU）、cudapoa（GPU） | window 大小不一 → load imbalance | 所有 window 一起推進，每個 alignment 一個 block |
+| (A) 跨 window | Racon（CPU）、cudapoa（GPU） | window 大小不一 → load imbalance | 所有 window 一起推進；大型 alignment 任務集使用 persistent warp work queue，CPU 依序 fuse |
 | (B) 一張 DP 表內部 | spoa、abPOA（SIMD）、GPU anti-diagonal | row 依賴所有前驅；左邊那格是序列依賴 | 每個 alignment 使用一個 warp；用 shuffle prefix scan 解開 row 內左向依賴 |
 | (C) 跨 read | 沒有人做 | read 必須依序加入 | snapshot-parallel POA |
 
@@ -166,7 +166,7 @@ k = 2：      r1[==DP==]FF  r3[==DP==]FF
 
 一組 k 條 read 的流程：
 
-1. DP：k 條 read 同時對齊到同一張圖。DP 只讀圖，可以平行（GPU 上是 k 個 block）。
+1. DP：k 條 read 同時對齊到同一張圖。DP 只讀圖，可以平行（GPU 上是 k 個獨立 warp 任務）。
 2. Fuse：r1 → r2 → … → rk 依序做。fuse 會改圖，不能同時做。
 3. 拓樸排序：整組只做一次（標準 POA 是每條 read 一次）。
 4. 下一組對齊到更新後的圖。
