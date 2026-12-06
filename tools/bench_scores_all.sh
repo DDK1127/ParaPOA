@@ -9,6 +9,7 @@ binary=$1
 data_dir=$2
 repeats=$3
 output=$4
+bash "$(dirname -- "$0")/prepare_bench.sh" "$data_dir"
 workdir=$(mktemp -d)
 trap 'rm -rf -- "$workdir"' EXIT
 mkdir -p -- "$(dirname -- "$output")"

@@ -42,6 +42,39 @@ On the lab server, point CMake to CUDA 12.4 first (the default `nvcc` there is 1
 export CUDACXX=/usr/local/cuda-12.4/bin/nvcc
 ```
 
+### Fresh checkout on Linux / WSL
+
+All source files and the fixed correctness datasets are tracked in Git.
+Generated inputs, build directories and CPU reference caches are recreated
+locally. From the repository root:
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 4
+ctest --test-dir build --output-on-failure
+./build/bin/gpu_check
+```
+
+The CUDA build should list five tests, including `gpu_align` and
+`golden_gpu`. If CMake reports `No CUDA compiler found`, it builds CPU tools
+and three tests. Standard `/usr/local/cuda/bin/nvcc` installations are found
+automatically; for another installation, set `CUDACXX` before configuring or
+pass `-DCMAKE_CUDA_COMPILER=/path/to/nvcc`. Use `-DPARAPOA_CUDA=OFF` for an
+explicit CPU-only build. GPU execution requires a compatible NVIDIA driver;
+WSL uses the Windows host's NVIDIA driver.
+
+Both optimization commits belong to `feature/gpu-dp-optimizations`.
+After that branch is pushed to the shared remote, teammates can fetch and
+switch to it. A plain pull of `main` does not select the feature branch:
+
+```bash
+git fetch origin
+git switch --track origin/feature/gpu-dp-optimizations
+```
+
+Use the full branch or apply the Prefix Scan commit before the 16-bit
+commit. The 16-bit kernel builds on the prefix-scan implementation.
+
 ## GPU
 
 Final results are measured on an RTX A6000. You are welcome to run on your own GPU as well and compare how the results differ.
@@ -72,12 +105,29 @@ python3 tools/simulate.py -o data/small --windows 100 --reads 30
 
 Both programs print the time spent in each stage to stderr. `--check` validates every fused path and graph.
 
-Benchmark (CPU vs. GPU with k = 1, 2, 4, 8 on three simulated datasets; writes `results/bench.csv`):
+Benchmark (CPU vs. GPU with k = 1, 2, 4, 8 on three simulated datasets):
 
 ```bash
-python3 tools/bench.py --device 0
-python3 tools/bench.py --quick      # small run to try it out
+python3 tools/bench.py --device 0 --out build/bench-local.csv
+python3 tools/bench.py --quick --out build/bench-quick-local.csv
 ```
+
+The Python benchmark generates its own inputs. To run the complete paired
+16/32-bit comparison and all 28 strict dataset/k checks on Linux / WSL:
+
+```bash
+bash tools/bench_scores_all.sh build/bin/poa_gpu data 3 build/scores-local.csv
+bash tools/validate_gpu.sh build build/cpu-reference build/validation-local.csv
+```
+
+Both shell commands generate missing full/quick datasets automatically using
+`tools/prepare_bench.sh`. You can also run `bash tools/prepare_bench.sh data`
+to prepare inputs without running a benchmark. They use Python's standard
+library; no Python packages or preserved binaries are needed for the current
+16/32-bit comparison. The first strict validation run computes fresh CPU
+references. Use `--reuse-cpu` only for later GPU-only changes with the same
+inputs. See [results](results/README.md) for rebuilding the historical serial
+baseline when reproducing the Prefix Scan comparison.
 
 Input format:
 

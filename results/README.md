@@ -95,6 +95,29 @@ checks identical output and writes individual measurements to CSV. Preserve
 the old binary before rebuilding; the local original binary and CUDA source
 are kept in the build directory, outside the versioned source.
 
+The serial executable is a local measurement artifact. To reproduce the
+isolated Prefix Scan comparison after a fresh clone, rebuild both source
+versions from Git instead of relying on that executable:
+
+```bash
+# Choose the CUDA compiler installed on your machine.
+export CUDACXX=/usr/local/cuda/bin/nvcc
+git worktree add --detach /tmp/parapoa-serial '5d0f76d^'
+git worktree add --detach /tmp/parapoa-prefix 5d0f76d
+cmake -S /tmp/parapoa-serial -B /tmp/parapoa-serial/build -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/parapoa-serial/build -j 4
+cmake -S /tmp/parapoa-prefix -B /tmp/parapoa-prefix/build -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/parapoa-prefix/build -j 4
+bash tools/prepare_bench.sh data
+bash tools/bench_prefix.sh /tmp/parapoa-serial/build/bin/poa_gpu \
+  /tmp/parapoa-prefix/build/bin/poa_gpu data/bench/few-windows.windows.txt 1 5 \
+  build/prefix-local.csv
+```
+
+Use unused temporary paths for the worktrees. The current HEAD includes
+both Prefix Scan and 16-bit storage; the separate prefix checkout above
+keeps the Prefix Scan comparison at 32-bit scores.
+
 ### Full prefix-scan validation
 
 Before starting the next optimization, all three full datasets were run
@@ -195,11 +218,35 @@ and truth identity values exactly match the prefix32 validation matrix.
 CPU references were reused after input-hash checks; CPU alignment and
 fusion behavior were unchanged.
 
-To rerun using generated inputs from the standard benchmark:
+## Clean-checkout verification
+
+The optimization commits were checked out independently into fresh local
+clones with no build directory, generated inputs or CPU reference cache.
+Both the Prefix Scan snapshot and the combined 16-bit snapshot built with
+CUDA and passed all five CTest tests. The CPU build passed all three tests.
+The historical serial binary was also rebuilt from `5d0f76d^` and the
+Prefix Scan comparison script completed on a fixed dataset.
+
+This exposed two setup gaps, fixed separately from the optimization commits:
+CMake now finds a standard `/usr/local/cuda/bin/nvcc` installation outside
+PATH while honoring explicit compiler selections, and the full benchmark
+and validator prepare missing inputs through `tools/prepare_bench.sh`.
+The preparation helper was run on an empty data directory and rerun to
+confirm that existing inputs are retained. The full score-benchmark wrapper
+was smoke-tested with fixed fixtures under the three dataset names; those
+smoke timings are not used as performance measurements.
+
+The strict 28-case validation was rerun with freshly generated full/quick
+datasets and newly computed CPU references. See
+[clean-checkout validation](validation-3060-clean-checkout.csv). This check
+does not depend on the earlier temporary build or cached references.
+
+To rerun after a fresh clone and build (missing inputs are generated
+automatically from the committed simulator and seeds):
 
 ```bash
-bash tools/bench_scores_all.sh build/bin/poa_gpu data 3 results/scores.csv
-bash tools/validate_gpu.sh build build/cpu-reference results/validation.csv
+bash tools/bench_scores_all.sh build/bin/poa_gpu data 3 build/scores-local.csv
+bash tools/validate_gpu.sh build build/cpu-reference build/validation-local.csv
 ```
 
 `tools/bench_scores.sh` also accepts a single dataset/k combination. All

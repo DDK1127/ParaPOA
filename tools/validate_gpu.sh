@@ -14,6 +14,7 @@ if [[ -n $reuse && $reuse != --reuse-cpu ]]; then
     echo "unknown option: $reuse" >&2
     exit 2
 fi
+bash "$(dirname -- "$0")/prepare_bench.sh" "${PARAPOA_DATA_DIR:-data}"
 workdir=$(mktemp -d)
 trap 'rm -rf -- "$workdir"' EXIT
 mkdir -p -- "$references" "$(dirname -- "$output")"

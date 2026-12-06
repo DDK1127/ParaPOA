@@ -52,6 +52,17 @@ target_link_libraries(test_poa PRIVATE poa_core)
 # GPU code must not assume an RTX A6000: query SM count, shared memory and
 # free memory at run time (see src/gpu/gpu_check.cu).
 if(PARAPOA_CUDA)
+  # Standard Linux/WSL installations may have nvcc outside PATH. Explicit
+  # CMAKE_CUDA_COMPILER and CUDACXX selections still take precedence.
+  if(NOT CMAKE_CUDA_COMPILER AND "$ENV{CUDACXX}" STREQUAL "")
+    find_program(PARAPOA_NVCC NAMES nvcc
+                 HINTS "${CUDAToolkit_ROOT}/bin" "$ENV{CUDAToolkit_ROOT}/bin"
+                       "$ENV{CUDA_PATH}/bin"
+                 PATHS "/usr/local/cuda/bin")
+    if(PARAPOA_NVCC)
+      set(CMAKE_CUDA_COMPILER "${PARAPOA_NVCC}")
+    endif()
+  endif()
   include(CheckLanguage)
   check_language(CUDA)
   if(CMAKE_CUDA_COMPILER)
