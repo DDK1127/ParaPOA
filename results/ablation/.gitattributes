@@ -1,0 +1,5 @@
+*.sh text eol=lf
+*.awk text eol=lf
+# Blank unified-diff context lines contain a required single space.
+*.patch text eol=lf whitespace=-blank-at-eol
+*.csv text eol=lf
