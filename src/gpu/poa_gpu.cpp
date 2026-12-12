@@ -21,6 +21,15 @@
 #include "gpu/gpu_align.hpp"
 #include "io.hpp"
 
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+#include <omp.h>
+
+// Each worker writes its own cache line so the timer cannot create false sharing.
+struct alignas(64) ThreadSeconds {
+    double value = 0;
+};
+#endif
+
 int main(int argc, char** argv) {
     using poa::Clock;
     using poa::Since;
@@ -45,7 +54,23 @@ int main(int argc, char** argv) {
             reads += windows[w].reads.size();
             max_reads = std::max(max_reads, windows[w].reads.size());
         }
-        fuse += Since(t0);
+        const double init_graph = Since(t0);
+        fuse += init_graph;
+
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+        const int diagnostic_threads = omp_get_max_threads();
+        std::vector<ThreadSeconds> worker_seconds(diagnostic_threads);
+        double fuse_parallel = 0, fuse_worker_sum = 0, fuse_step_max_sum = 0;
+        double sort_parallel = 0, sort_worker_sum = 0, sort_step_max_sum = 0;
+        auto collect_work = [&](double& worker_sum, double& step_max_sum) {
+            double maximum = 0;
+            for (const ThreadSeconds& worker : worker_seconds) {
+                worker_sum += worker.value;
+                maximum = std::max(maximum, worker.value);
+            }
+            step_max_sum += maximum;
+        };
+#endif
 
         struct Owner {
             size_t window, read;
@@ -79,16 +104,29 @@ int main(int argc, char** argv) {
             // each window's reads are fused in the same order as on the CPU.
             t0 = Clock::now();
 #ifdef PARAPOA_PARALLEL_WINDOWS
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+            for (ThreadSeconds& worker : worker_seconds) worker.value = 0;
+#endif
             std::exception_ptr worker_error;
+#ifdef PARAPOA_WINDOWS_DYNAMIC
+#pragma omp parallel for schedule(dynamic, 1)
+#else
 #pragma omp parallel for schedule(static)
+#endif
             for (std::ptrdiff_t wi = 0; wi < static_cast<std::ptrdiff_t>(windows.size()); ++wi) {
                 try {
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+                    const auto work_start = Clock::now();
+#endif
                     const size_t w = static_cast<size_t>(wi);
                     for (size_t t = task_begin[w]; t < task_begin[w + 1]; ++t) {
                         const std::string& read = windows[w].reads[owners[t].read];
                         std::vector<int> path = graphs[w].Fuse(read, alns[t]);
                         if (opt.check) poa::CheckPath(graphs[w], read, path, windows[w].id);
                     }
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+                    worker_seconds[omp_get_thread_num()].value += Since(work_start);
+#endif
                 } catch (...) {
 #pragma omp critical
                     {
@@ -105,18 +143,36 @@ int main(int argc, char** argv) {
                 if (opt.check) poa::CheckPath(graphs[owners[t].window], read, path, w.id);
             }
 #endif
-            fuse += Since(t0);
+            const double fuse_step = Since(t0);
+            fuse += fuse_step;
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+            fuse_parallel += fuse_step;
+            collect_work(fuse_worker_sum, fuse_step_max_sum);
+#endif
 
             t0 = Clock::now();
 #ifdef PARAPOA_PARALLEL_WINDOWS
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+            for (ThreadSeconds& worker : worker_seconds) worker.value = 0;
+#endif
             worker_error = nullptr;
+#ifdef PARAPOA_WINDOWS_DYNAMIC
+#pragma omp parallel for schedule(dynamic, 1)
+#else
 #pragma omp parallel for schedule(static)
+#endif
             for (std::ptrdiff_t wi = 0; wi < static_cast<std::ptrdiff_t>(windows.size()); ++wi) {
                 try {
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+                    const auto work_start = Clock::now();
+#endif
                     const size_t w = static_cast<size_t>(wi);
                     if (task_begin[w] == task_begin[w + 1]) continue;
                     graphs[w].TopoSort();
                     if (opt.check) poa::CheckGraph(graphs[w], windows[w].id);
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+                    worker_seconds[omp_get_thread_num()].value += Since(work_start);
+#endif
                 } catch (...) {
 #pragma omp critical
                     {
@@ -133,7 +189,12 @@ int main(int argc, char** argv) {
                 if (opt.check) poa::CheckGraph(g, windows[owners[t].window].id);
             }
 #endif
-            sort += Since(t0);
+            const double sort_step = Since(t0);
+            sort += sort_step;
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+            sort_parallel += sort_step;
+            collect_work(sort_worker_sum, sort_step_max_sum);
+#endif
         }
 
         t0 = Clock::now();
@@ -176,6 +237,19 @@ int main(int argc, char** argv) {
                      a.kernel, static_cast<double>(a.cells), a.cells / a.kernel / 1e6, a.d2h, a.unpack,
                      fuse, 100 * fuse / run, sort, 100 * sort / run, consensus, 100 * consensus / run,
                      run);
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+        std::fprintf(stderr,
+                     "diag_init_graph       %.6f s\n"
+                     "diag_fuse_parallel    %.6f s\n"
+                     "diag_fuse_worker_sum  %.6f s\n"
+                     "diag_fuse_step_max    %.6f s\n"
+                     "diag_sort_parallel    %.6f s\n"
+                     "diag_sort_worker_sum  %.6f s\n"
+                     "diag_sort_step_max    %.6f s\n"
+                     "diag_threads          %d\n",
+                     init_graph, fuse_parallel, fuse_worker_sum, fuse_step_max_sum,
+                     sort_parallel, sort_worker_sum, sort_step_max_sum, diagnostic_threads);
+#endif
         stats.Print();
     } catch (const poa::gpu::NoGpuError& e) {
         std::fprintf(stderr, "poa_gpu: %s\n", e.what());

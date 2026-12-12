@@ -2,6 +2,9 @@
 build/
 build_scan/
 build_scan_windows/
+build_scan_windows_diag/
+build_scan_windows_dynamic/
+build_scan_windows_dynamic_diag/
 bin/
 
 # generated datasets
