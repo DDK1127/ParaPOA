@@ -62,6 +62,8 @@ Scan 版 occupancy 略降，kernel 卻快約 5.5×，且 barrier 等待大幅下
 
 ## 實驗 4：平行化不同 window 的 CPU 工作
 
+前一實驗把 2,000 windows、`k=8` 的 GPU `kernel` 從 1.486 降到 0.275 秒，但 `total` 只從 4.461 降到 3.191 秒；此時 CPU fusion 仍需 1.541 秒，已是較大的階段。檢查程式後發現，每個 window 有獨立 graph，fusion 與排序卻逐窗串行；同一 window 的 reads 必須依序融合，不同 window 則可同時處理。因此假設：平行化 CPU 的跨 window 工作能縮短 fusion／排序與 `total`，而 GPU `kernel` 應維持相近。這個實驗是依 scan 後的量測與程式結構設計；proposal 提到的跨 window GPU work queue 是另一個尚未實作的構想。
+
 在 scan 版中加入可切換的 OpenMP window 平行化，維持同一 window 內的 read 順序。五輪配對比較 serial 與 1／2／4／8 CPU threads；500 windows、`k=8` 及 2,000 windows、`k=1/8` 共 60 次 parallel 輸出，全部與 serial FASTA 相同。兩版本各通過 4/4 CTest。
 
 | Windows | `k` | Serial `total` | 2 threads | 4 threads | 8 threads |
@@ -70,7 +72,7 @@ Scan 版 occupancy 略降，kernel 卻快約 5.5×，且 barrier 等待大幅下
 | 2,000 | 8 | 3.157 秒 | 2.438 秒（1.31×） | 2.055 秒（1.56×） | 1.802 秒（1.75×） |
 | 2,000 | 1 | 8.336 秒 | 6.278 秒（1.34×） | 5.390 秒（1.56×） | 4.629 秒（1.80×） |
 
-1 thread 與 serial 幾乎相同。2,000 windows、`k=8` 時，8 threads 使 fusion 由 1.526 降至 0.557 秒、topological sort 由 0.460 降至 0.089 秒；GPU `kernel` 約維持 0.27 秒。總加速低於 8×，因 packing、GPU 運算等工作仍須執行，fusion 本身也未達 8×。方法與逐次數據見 [CPU window 實驗](bench_3090_cpu_windows.md)。
+1 thread 與 serial 幾乎相同。2,000 windows、`k=8` 時，8 threads 使 fusion 由 1.526 降至 0.557 秒、topological sort 由 0.460 降至 0.089 秒；GPU `kernel` 約維持 0.27 秒，符合上述假設。總加速低於 8×，因 packing、GPU 運算等工作仍須執行，fusion 本身也未達 8×。方法與逐次數據見 [CPU window 實驗](bench_3090_cpu_windows.md)。
 
 ## 結論
 

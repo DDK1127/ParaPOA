@@ -1,8 +1,12 @@
 # RTX 3090：scan 之後的 CPU window 平行化
 
-## 問題與控制變因
+## 前因與假設
 
-在前一個 [parallel scan A/B 實驗](bench_3090_scan_experiment.md)中，2,000 windows、`k=8` 的 GPU `kernel` 降至 0.275 秒，CPU fusion 卻仍需 1.541 秒。本實驗檢驗：不同 window 的 fusion 和 topological sort 平行化後，端到端時間能改善多少？
+在前一個 [parallel scan A/B 實驗](bench_3090_scan_experiment.md)中，2,000 windows、`k=8` 的 GPU `kernel` 從 1.486 降至 0.275 秒（5.42×），但 `total` 只從 4.461 降至 3.191 秒（1.39×）；scan 版 CPU fusion 仍需 1.541 秒，排序需 0.475 秒。GPU 瓶頸改善後，CPU 階段限制了端到端收益。
+
+檢查實作發現，每個 window 使用獨立的 graph，但主程式逐窗執行 fusion 與排序。同一 window 的 reads 對 graph 有先後相依，跨 window 的 graph 則可獨立處理。因此假設：以 window 為單位平行化 CPU fusion／排序，這兩階段及 `total` 應縮短；GPU `kernel` 時間應相近，輸出 FASTA 應一致。本實驗依上述量測與程式相依性設計；proposal 的跨 window GPU work queue 是不同的 GPU 排程構想。
+
+## 方法與控制變因
 
 兩個版本都啟用 `PARAPOA_PARALLEL_SCAN=ON`，使用相同 GPU kernel、輸入及 batch 邊界。對照版 `PARAPOA_PARALLEL_WINDOWS=OFF`；實驗版設為 `ON`，以 OpenMP `schedule(static)` 分配 window。每個 window 的 reads 仍按原順序融合，所有 window 融合完成後才進入排序階段。Backbone 初始化、packing、GPU alignment、consensus 等仍維持原方式。實驗版以 `OMP_NUM_THREADS=1,2,4,8` 控制 CPU threads，固定 `OMP_DYNAMIC=FALSE`、`OMP_PLACES=cores`、`OMP_PROC_BIND=close`。
 
