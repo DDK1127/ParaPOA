@@ -34,9 +34,9 @@
 
 ## 實驗 2：Nsight 找出 kernel 等待原因
 
-Nsight Systems 的另一次追蹤量到 GPU kernel `k=1→8` 加速：100／500／2,000 windows 分別為 **5.81×／1.60×／1.27×**，與一般測試趨勢一致。Nsight Compute 的 selected-launch occupancy 則從 100 windows、`k=1` 的 9.95%，升至 2,000 windows、`k=8` 的 80.26%。Occupancy 只表示 warp 駐留，無法說明它們是否能發指令。
+Nsight Systems 的另一次追蹤量到 GPU kernel `k=1→8` 加速：100／500／2,000 windows 分別為 **5.81×／1.60×／1.27×**，與一般測試趨勢一致。程式會多次啟動 `AlignKernel`；Nsight Compute 只挑其中**一次啟動（selected launch）**量硬體指標，例如 500 windows、`k=8` 挑第 2 次（4,000 blocks），2,000 windows、`k=8` 挑第 5 次（7,500 blocks）。該次 kernel 的 occupancy 是「平均駐留 warp 數／硬體可容納的 warp 數」：100 windows、`k=1` 為 9.95%，2,000 windows、`k=8` 為 80.26%。它不等於運算單元使用率。
 
-在 500 與 2,000 windows 的 `k=8` selected launch，occupancy 約 79–80%，scheduler 卻有約 79% 的週期**沒有可發指令的 warp**；barrier stall 約占兩次已發指令之間 warp 等待週期的 68%。500-window `k=8` 的 source profiling 中，2,502,278／2,523,426 個 barrier-stall 樣本（99.2%）落在 DP row **第二次同步之後**：128 個 threads 算完前驅分數，只有 thread 0 逐欄計算 left-move running maximum，其餘 threads 等待。這定位出可檢驗的瓶頸：**serial row scan 與等待它的 block barrier**。68% 是 warp 等待週期比例，並非可直接省下的牆鐘時間。
+在 500 與 2,000 windows 的 `k=8` 選定 launch，occupancy 約 79–80%，但每個 scheduler 約 79% 的週期**沒有準備好發指令的 warp**：warp 雖駐留，卻可能在等同步、記憶體或其他相依。Warp-state 計數器顯示 barrier 約占兩次已發指令間隔的 68%；500-window `k=8` 的 source profiling 進一步發現，2,502,278／2,523,426 個 barrier-stall 樣本（99.2%）落在 DP row **第二次同步之後**。原因是 128 個 threads 算完前驅分數後，只有 thread 0 逐欄計算 left-move running maximum，其他 threads 在 barrier 等它。故主要可改善瓶頸是 **serial row scan 與等待它的 block barrier**。79% 與 68% 使用不同分母，不能相乘，也不是程式可省下的牆鐘時間。
 
 ## 實驗 3：parallel scan 對照驗證
 
