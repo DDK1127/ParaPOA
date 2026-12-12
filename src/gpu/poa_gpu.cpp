@@ -7,7 +7,9 @@
 // graph snapshot), then fused into their graphs on the CPU. The output is
 // identical to poa_seq with the same K. Exits with code 77 if there is no GPU.
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -50,38 +52,87 @@ int main(int argc, char** argv) {
         };
         std::vector<poa::gpu::Task> tasks;
         std::vector<Owner> owners;
+#ifdef PARAPOA_PARALLEL_WINDOWS
+        std::vector<size_t> task_begin(windows.size() + 1);
+#endif
         int steps = 0;
         for (size_t start = 0; start < max_reads; start += opt.k, ++steps) {
             tasks.clear();
             owners.clear();
             for (size_t w = 0; w < windows.size(); ++w) {
+#ifdef PARAPOA_PARALLEL_WINDOWS
+                task_begin[w] = tasks.size();
+#endif
                 const auto& rs = windows[w].reads;
                 for (size_t r = start; r < std::min(rs.size(), start + opt.k); ++r) {
                     tasks.push_back({&graphs[w], &rs[r]});
                     owners.push_back({w, r});
                 }
             }
+#ifdef PARAPOA_PARALLEL_WINDOWS
+            task_begin[windows.size()] = tasks.size();
+#endif
 
             std::vector<poa::Alignment> alns = aligner.Align(tasks);
 
             // Tasks are grouped by window with reads in increasing order, so
             // each window's reads are fused in the same order as on the CPU.
             t0 = Clock::now();
+#ifdef PARAPOA_PARALLEL_WINDOWS
+            std::exception_ptr worker_error;
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t wi = 0; wi < static_cast<std::ptrdiff_t>(windows.size()); ++wi) {
+                try {
+                    const size_t w = static_cast<size_t>(wi);
+                    for (size_t t = task_begin[w]; t < task_begin[w + 1]; ++t) {
+                        const std::string& read = windows[w].reads[owners[t].read];
+                        std::vector<int> path = graphs[w].Fuse(read, alns[t]);
+                        if (opt.check) poa::CheckPath(graphs[w], read, path, windows[w].id);
+                    }
+                } catch (...) {
+#pragma omp critical
+                    {
+                        if (!worker_error) worker_error = std::current_exception();
+                    }
+                }
+            }
+            if (worker_error) std::rethrow_exception(worker_error);
+#else
             for (size_t t = 0; t < tasks.size(); ++t) {
                 const auto& w = windows[owners[t].window];
                 const std::string& read = w.reads[owners[t].read];
                 std::vector<int> path = graphs[owners[t].window].Fuse(read, alns[t]);
                 if (opt.check) poa::CheckPath(graphs[owners[t].window], read, path, w.id);
             }
+#endif
             fuse += Since(t0);
 
             t0 = Clock::now();
+#ifdef PARAPOA_PARALLEL_WINDOWS
+            worker_error = nullptr;
+#pragma omp parallel for schedule(static)
+            for (std::ptrdiff_t wi = 0; wi < static_cast<std::ptrdiff_t>(windows.size()); ++wi) {
+                try {
+                    const size_t w = static_cast<size_t>(wi);
+                    if (task_begin[w] == task_begin[w + 1]) continue;
+                    graphs[w].TopoSort();
+                    if (opt.check) poa::CheckGraph(graphs[w], windows[w].id);
+                } catch (...) {
+#pragma omp critical
+                    {
+                        if (!worker_error) worker_error = std::current_exception();
+                    }
+                }
+            }
+            if (worker_error) std::rethrow_exception(worker_error);
+#else
             for (size_t t = 0; t < tasks.size(); ++t) {
                 if (t > 0 && owners[t].window == owners[t - 1].window) continue;
                 poa::Graph& g = graphs[owners[t].window];
                 g.TopoSort();
                 if (opt.check) poa::CheckGraph(g, windows[owners[t].window].id);
             }
+#endif
             sort += Since(t0);
         }
 

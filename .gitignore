@@ -1,6 +1,7 @@
 # build output
 build/
 build_scan/
+build_scan_windows/
 bin/
 
 # generated datasets

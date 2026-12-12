@@ -60,9 +60,21 @@ Nsight Systems 在 `k=8` 另量到 GPU 實際執行時間：500 windows 為 0.38
 
 Scan 版 occupancy 略降，kernel 卻快約 5.5×，且 barrier 等待大幅下降。**A/B 結果支持 serial scan 是原 kernel 的主要可改善瓶頸。** `total` 只快 1.18–1.39×，因 CPU 階段沒有改動；2,000 windows、`k=8` 的 scan 版 fusion 中位數為 1.541 秒，已遠大於 `kernel` 的 0.275 秒。
 
-## 結論與下一步
+## 實驗 4：平行化不同 window 的 CPU 工作
 
-本次建立了「`k` 效益隨 windows 增加而下降 → 高 occupancy 下仍有 barrier 等待 → source 定位 serial scan → 單一改動 A/B 驗證」的證據鏈。**下一個研究問題**是 scan 後的端到端瓶頸：在不同 window 之間平行執行 CPU fusion／topological sort，維持同一 window 內的 read 順序，測量 1／2／4／8 CPU threads 的 `fuse`、`toposort` 與 `total`，並核對 FASTA。這直接檢驗 GPU 加速後剩餘的串行成本。
+在 scan 版中加入可切換的 OpenMP window 平行化，維持同一 window 內的 read 順序。五輪配對比較 serial 與 1／2／4／8 CPU threads；500 windows、`k=8` 及 2,000 windows、`k=1/8` 共 60 次 parallel 輸出，全部與 serial FASTA 相同。兩版本各通過 4/4 CTest。
+
+| Windows | `k` | Serial `total` | 2 threads | 4 threads | 8 threads |
+|--:|--:|--:|:--|:--|:--|
+| 500 | 8 | 0.808 秒 | 0.679 秒（1.20×） | 0.593 秒（1.36×） | 0.512 秒（1.57×） |
+| 2,000 | 8 | 3.157 秒 | 2.438 秒（1.31×） | 2.055 秒（1.56×） | 1.802 秒（1.75×） |
+| 2,000 | 1 | 8.336 秒 | 6.278 秒（1.34×） | 5.390 秒（1.56×） | 4.629 秒（1.80×） |
+
+1 thread 與 serial 幾乎相同。2,000 windows、`k=8` 時，8 threads 使 fusion 由 1.526 降至 0.557 秒、topological sort 由 0.460 降至 0.089 秒；GPU `kernel` 約維持 0.27 秒。總加速低於 8×，因 packing、GPU 運算等工作仍須執行，fusion 本身也未達 8×。方法與逐次數據見 [CPU window 實驗](bench_3090_cpu_windows.md)。
+
+## 結論
+
+本研究先定位並移除 GPU row scan 的主要等待，再證實 CPU fusion／排序是下一個端到端限制：scan 帶來約 5.5× GPU kernel 加速；CPU window 平行化進一步帶來最多 1.80× 的**同次實驗**端到端加速。兩次加速比來自不同 A/B 場次，不應直接相乘當作單次量測結果。
 
 限制：數據來自共用伺服器的不同場次，跨場次絕對秒數會漂移；Nsight 各設定只追蹤代表性執行或 selected launch；輸入是模擬資料；FASTA 一致性不等於對所有輸入的形式化證明。各場次只在自身條件內比較。
 
