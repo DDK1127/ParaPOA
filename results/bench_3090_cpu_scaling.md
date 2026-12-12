@@ -24,6 +24,8 @@
 
 同時，8 threads 的 `worker_sum`（dynamic 2.178 thread-s）仍高於 1 thread 的 1.412 thread-s。這是各 thread 的牆鐘時間加總，可能包含被作業系統暫停的時間；CPU 頻率、記憶體／cache、配置器等也可能影響它，目前沒有足夠資料指定單一原因。本機 `perf` 缺少對應 kernel 的工具，未取得 CPU 硬體計數器。
 
+[後續實驗](bench_3090_cpu_init.md)補量 thread CPU 時間，確認增加並非只由執行緒暫停造成；具體硬體原因仍未定位。
+
 ## 未插入診斷計時的 A/B
 
 | 排程，8 threads | `total` | `fuse` | topological sort | GPU `kernel` |

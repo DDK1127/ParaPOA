@@ -23,11 +23,20 @@
 
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
 #include <omp.h>
+#include <time.h>
 
 // Each worker writes its own cache line so the timer cannot create false sharing.
 struct alignas(64) ThreadSeconds {
     double value = 0;
+    double cpu = 0;
 };
+
+double ThreadCpuNow() {
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+        throw std::runtime_error("thread CPU clock unavailable");
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
 #endif
 
 int main(int argc, char** argv) {
@@ -48,24 +57,48 @@ int main(int argc, char** argv) {
         t0 = Clock::now();
         std::vector<poa::Graph> graphs(windows.size());
         size_t reads = 0, max_reads = 0;
+#ifdef PARAPOA_PARALLEL_INIT
+        std::exception_ptr init_error;
+#pragma omp parallel for schedule(dynamic, 1) reduction(+:reads) reduction(max:max_reads)
+        for (std::ptrdiff_t wi = 0; wi < static_cast<std::ptrdiff_t>(windows.size()); ++wi) {
+            try {
+                const size_t w = static_cast<size_t>(wi);
+                graphs[w].Fuse(windows[w].backbone, {});
+                graphs[w].TopoSort();
+                reads += windows[w].reads.size();
+                max_reads = std::max(max_reads, windows[w].reads.size());
+            } catch (...) {
+#pragma omp critical
+                {
+                    if (!init_error) init_error = std::current_exception();
+                }
+            }
+        }
+        if (init_error) std::rethrow_exception(init_error);
+#else
         for (size_t w = 0; w < windows.size(); ++w) {
             graphs[w].Fuse(windows[w].backbone, {});
             graphs[w].TopoSort();
             reads += windows[w].reads.size();
             max_reads = std::max(max_reads, windows[w].reads.size());
         }
+#endif
         const double init_graph = Since(t0);
         fuse += init_graph;
 
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
         const int diagnostic_threads = omp_get_max_threads();
         std::vector<ThreadSeconds> worker_seconds(diagnostic_threads);
-        double fuse_parallel = 0, fuse_worker_sum = 0, fuse_step_max_sum = 0;
-        double sort_parallel = 0, sort_worker_sum = 0, sort_step_max_sum = 0;
-        auto collect_work = [&](double& worker_sum, double& step_max_sum) {
+        double fuse_parallel = 0, fuse_worker_sum = 0, fuse_worker_cpu_sum = 0;
+        double fuse_step_max_sum = 0;
+        double sort_parallel = 0, sort_worker_sum = 0, sort_worker_cpu_sum = 0;
+        double sort_step_max_sum = 0;
+        auto collect_work = [&](double& worker_sum, double& worker_cpu_sum,
+                                double& step_max_sum) {
             double maximum = 0;
             for (const ThreadSeconds& worker : worker_seconds) {
                 worker_sum += worker.value;
+                worker_cpu_sum += worker.cpu;
                 maximum = std::max(maximum, worker.value);
             }
             step_max_sum += maximum;
@@ -105,7 +138,7 @@ int main(int argc, char** argv) {
             t0 = Clock::now();
 #ifdef PARAPOA_PARALLEL_WINDOWS
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
-            for (ThreadSeconds& worker : worker_seconds) worker.value = 0;
+            for (ThreadSeconds& worker : worker_seconds) worker = {};
 #endif
             std::exception_ptr worker_error;
 #ifdef PARAPOA_WINDOWS_DYNAMIC
@@ -117,6 +150,7 @@ int main(int argc, char** argv) {
                 try {
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
                     const auto work_start = Clock::now();
+                    const double cpu_start = ThreadCpuNow();
 #endif
                     const size_t w = static_cast<size_t>(wi);
                     for (size_t t = task_begin[w]; t < task_begin[w + 1]; ++t) {
@@ -125,7 +159,9 @@ int main(int argc, char** argv) {
                         if (opt.check) poa::CheckPath(graphs[w], read, path, windows[w].id);
                     }
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
-                    worker_seconds[omp_get_thread_num()].value += Since(work_start);
+                    ThreadSeconds& worker = worker_seconds[omp_get_thread_num()];
+                    worker.cpu += ThreadCpuNow() - cpu_start;
+                    worker.value += Since(work_start);
 #endif
                 } catch (...) {
 #pragma omp critical
@@ -147,13 +183,13 @@ int main(int argc, char** argv) {
             fuse += fuse_step;
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
             fuse_parallel += fuse_step;
-            collect_work(fuse_worker_sum, fuse_step_max_sum);
+            collect_work(fuse_worker_sum, fuse_worker_cpu_sum, fuse_step_max_sum);
 #endif
 
             t0 = Clock::now();
 #ifdef PARAPOA_PARALLEL_WINDOWS
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
-            for (ThreadSeconds& worker : worker_seconds) worker.value = 0;
+            for (ThreadSeconds& worker : worker_seconds) worker = {};
 #endif
             worker_error = nullptr;
 #ifdef PARAPOA_WINDOWS_DYNAMIC
@@ -165,13 +201,16 @@ int main(int argc, char** argv) {
                 try {
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
                     const auto work_start = Clock::now();
+                    const double cpu_start = ThreadCpuNow();
 #endif
                     const size_t w = static_cast<size_t>(wi);
                     if (task_begin[w] == task_begin[w + 1]) continue;
                     graphs[w].TopoSort();
                     if (opt.check) poa::CheckGraph(graphs[w], windows[w].id);
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
-                    worker_seconds[omp_get_thread_num()].value += Since(work_start);
+                    ThreadSeconds& worker = worker_seconds[omp_get_thread_num()];
+                    worker.cpu += ThreadCpuNow() - cpu_start;
+                    worker.value += Since(work_start);
 #endif
                 } catch (...) {
 #pragma omp critical
@@ -193,7 +232,7 @@ int main(int argc, char** argv) {
             sort += sort_step;
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
             sort_parallel += sort_step;
-            collect_work(sort_worker_sum, sort_step_max_sum);
+            collect_work(sort_worker_sum, sort_worker_cpu_sum, sort_step_max_sum);
 #endif
         }
 
@@ -227,6 +266,7 @@ int main(int argc, char** argv) {
                      "  kernel  %8.3f s  %.3g cells, %.1f Mcells/s\n"
                      "  d2h     %8.3f s\n"
                      "  unpack  %8.3f s\n"
+                     "initgraph %8.3f s  (part of fuse)\n"
                      "fuse      %8.3f s  (%.1f%%)\n"
                      "toposort  %8.3f s  (%.1f%%)\n"
                      "consensus %8.3f s  (%.1f%%)\n"
@@ -235,20 +275,24 @@ int main(int argc, char** argv) {
                      aligner.DeviceName().c_str(), load, align, 100 * align / run,
                      static_cast<long long>(a.tasks), static_cast<long long>(a.batches), a.pack, a.h2d,
                      a.kernel, static_cast<double>(a.cells), a.cells / a.kernel / 1e6, a.d2h, a.unpack,
-                     fuse, 100 * fuse / run, sort, 100 * sort / run, consensus, 100 * consensus / run,
+                     init_graph, fuse, 100 * fuse / run, sort, 100 * sort / run,
+                     consensus, 100 * consensus / run,
                      run);
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
         std::fprintf(stderr,
                      "diag_init_graph       %.6f s\n"
                      "diag_fuse_parallel    %.6f s\n"
                      "diag_fuse_worker_sum  %.6f s\n"
+                     "diag_fuse_worker_cpu  %.6f s\n"
                      "diag_fuse_step_max    %.6f s\n"
                      "diag_sort_parallel    %.6f s\n"
                      "diag_sort_worker_sum  %.6f s\n"
+                     "diag_sort_worker_cpu  %.6f s\n"
                      "diag_sort_step_max    %.6f s\n"
                      "diag_threads          %d\n",
-                     init_graph, fuse_parallel, fuse_worker_sum, fuse_step_max_sum,
-                     sort_parallel, sort_worker_sum, sort_step_max_sum, diagnostic_threads);
+                     init_graph, fuse_parallel, fuse_worker_sum, fuse_worker_cpu_sum,
+                     fuse_step_max_sum, sort_parallel, sort_worker_sum,
+                     sort_worker_cpu_sum, sort_step_max_sum, diagnostic_threads);
 #endif
         stats.Print();
     } catch (const poa::gpu::NoGpuError& e) {

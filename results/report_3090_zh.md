@@ -78,9 +78,13 @@ Scan 版 occupancy 略降，kernel 卻快約 5.5×，且 barrier 等待大幅下
 
 前一實驗中，8 threads 的 fusion 只快 2.79×，因此拆開計時：`fuse` 含約 0.22 秒串行 graph 初始化；2,000 windows、`k=8` 使用 static 排程時，每輪各 thread 的工作分配效率約 81.6%。改用 dynamic 排程（chunk 1）後，效率約 99.8%。五輪配對、未插診斷計時的 8-thread A/B 中，`fuse` 由 0.578 降至 0.496 秒，`total` 由 1.885 降至 1.741 秒（配對加速 1.071×）；25 次輸出 FASTA 全部一致。這支持**工作分配不均是可改善的原因之一**。8 threads 的工作時間總和仍高於 1 thread，成因尚未確定；詳見[擴充性實驗](bench_3090_cpu_scaling.md)。
 
+## 實驗 6：確認 worker CPU 時間並平行化 graph 初始化
+
+延續實驗 5：以 thread CPU clock 補量後，8 threads 的 fusion worker CPU 時間總和為 2.185 CPU-s，1 thread 為 1.434 CPU-s；所以時間總和增加不能只用執行緒被暫停解釋，具體原因仍未定位。接著針對已確認的串行段落，以 OpenMP 平行建立各 window 的初始 graph。六輪前後交替的 A/B 中，初始化由 0.228 降至 0.056 秒（配對 4.05×），`total` 由 1.827 降至 1.665 秒（配對 1.088×）；24 次 FASTA 全部一致。詳見[初始化實驗](bench_3090_cpu_init.md)。
+
 ## 結論
 
-本研究先定位並移除 GPU row scan 的主要等待，再證實 CPU fusion／排序是下一個端到端限制，並找出 static window 排程的負載不均：scan 帶來約 5.5× GPU kernel 加速；CPU window 平行化帶來最多 1.80× 的同場次端到端加速；dynamic 排程在另一場次比 static 再快 1.071×。不同 A/B 場次的加速比不應直接相乘當作單次量測結果。
+本研究先定位並移除 GPU row scan 的主要等待，再證實 CPU fusion／排序是下一個端到端限制，依序驗證跨 window 平行化、dynamic 排程及平行初始化。各自同場次的改善分別為：scan 約 5.5× GPU kernel；CPU window 平行化最多 1.80× `total`；dynamic 排程 1.071× `total`；平行初始化 1.088× `total`。不同 A/B 場次的加速比不應直接相乘當作單次量測結果。
 
 限制：數據來自共用伺服器的不同場次，跨場次絕對秒數會漂移；Nsight 各設定只追蹤代表性執行或 selected launch；輸入是模擬資料；FASTA 一致性不等於對所有輸入的形式化證明。各場次只在自身條件內比較。
 
