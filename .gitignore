@@ -1,5 +1,6 @@
 # build output
 build/
+build_scan/
 bin/
 
 # generated datasets
@@ -20,3 +21,4 @@ bin/
 .vscode/
 .idea/
 .cache/
+__pycache__/

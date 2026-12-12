@@ -6,6 +6,9 @@
 #include <unordered_map>
 
 #include <cuda_runtime.h>
+#ifdef PARAPOA_PARALLEL_SCAN
+#include <cub/block/block_scan.cuh>
+#endif
 
 namespace poa::gpu {
 
@@ -46,8 +49,8 @@ struct TaskDesc {
 // Each row is computed in two steps:
 //   1. diagonal and up moves: read predecessor rows only, so every column is
 //      independent and the threads of the block split the columns;
-//   2. left move: a running maximum along the row, done by one thread here
-//      (a parallel prefix scan can replace it).
+//   2. left move: a running maximum along the row. The experimental build
+//      computes it with a block-wide prefix max instead of one thread.
 // Thread 0 then does the traceback with the same tie-breaking as the CPU.
 //
 // Output pairs are (row, pos): row 0 means "no node" (insertion) and pos -1
@@ -84,6 +87,25 @@ __global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, cons
             cur[j] = v;
         }
         __syncthreads();
+#ifdef PARAPOA_PARALLEL_SCAN
+        // If raw[j] is the predecessor-only score, the left-move recurrence is
+        // H[j] = j*gap + max_{i<=j}(raw[i] - i*gap). Scan one block-sized tile
+        // at a time and carry the preceding tiles' maximum forward.
+        using BlockScan = cub::BlockScan<int, kThreads, cub::BLOCK_SCAN_WARP_SCANS>;
+        __shared__ typename BlockScan::TempStorage scan_storage;
+        int carry = INT_MIN;
+        for (int begin = 0; begin < cols; begin += kThreads) {
+            const int j = begin + threadIdx.x;
+            const int input = j < cols ? cur[j] - j * gap : INT_MIN;
+            int prefix, aggregate;
+            BlockScan(scan_storage).InclusiveScan(input, prefix, cub::Max(), aggregate);
+            if (j < cols) cur[j] = max(prefix, carry) + j * gap;
+            carry = max(carry, aggregate);
+            // CUB's shared storage is reused on the next tile. The final
+            // barrier also makes this row visible to the next DP row.
+            __syncthreads();
+        }
+#else
         if (threadIdx.x == 0) {
             int run = cur[0];
             for (int j = 1; j < cols; ++j) {
@@ -92,6 +114,7 @@ __global__ void AlignKernel(const GraphDesc* graphs, const TaskDesc* tasks, cons
             }
         }
         __syncthreads();
+#endif
     }
 
     if (threadIdx.x != 0) return;

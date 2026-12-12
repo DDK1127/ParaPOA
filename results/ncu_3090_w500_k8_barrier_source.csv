@@ -1,0 +1,4 @@
+source_line,source_attribution,barrier_stall_samples,sass_instruction,interpretation
+69,outer DP-row loop,2502278,0x7f8742856640 @P3 CALL.REL.NOINC,immediately after 0x7f8742856630 BAR.SYNC mapped to source line 94
+86,first __syncthreads(),21148,0x7f8742855b80 BSSY,immediately after 0x7f8742855b70 BAR.SYNC mapped to source line 86
+total,all source locations,2523426,,sum of barrier-stall samples in the selected 500-window k=8 launch

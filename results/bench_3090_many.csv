@@ -1,0 +1,6 @@
+dataset,impl,k,total_s,dp_s,identity,exact_windows_pct,same_as_k1_pct,duplicate_nodes_pct
+many-windows,cpu,1,47.425,44.162,0.99817,36.5,nan,0.02
+many-windows,gpu,1,10.978,1.875,0.99817,36.5,100.0,0.02
+many-windows,gpu,2,8.019,1.59,0.99815,35.7,93.4,0.73
+many-windows,gpu,4,6.041,1.568,0.99815,35.2,86.5,1.91
+many-windows,gpu,8,5.155,1.491,0.99811,33.9,76.5,3.94

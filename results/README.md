@@ -2,6 +2,10 @@
 
 Raw numbers: [bench.csv](bench.csv), produced by `python3 tools/bench.py --device 0`.
 
+For the integrated Traditional Chinese report of all RTX 3090 experiments, see [report_3090_zh.md](report_3090_zh.md).
+For the RTX 3090 reproduction and `k` × window-count study, see [bench_3090_window_sweep.md](bench_3090_window_sweep.md).
+For the follow-up parallel prefix-scan experiment and paired 3090 measurements, see [bench_3090_scan_experiment.md](bench_3090_scan_experiment.md).
+
 Setup: lab server, Intel Xeon w5-3423 (CPU runs are single-threaded), one RTX A6000, CUDA 12.4. Times are the median of 3 runs and exclude file loading. "DP" is the alignment time: `align` for the CPU, the kernel time for the GPU. Identity is measured against the simulated truth.
 
 Datasets (simulated with `tools/simulate.py`, 500 bp windows, about 10% read errors):
