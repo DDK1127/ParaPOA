@@ -2,7 +2,7 @@
 
 Raw numbers: [bench.csv](bench.csv), produced by `python3 tools/bench.py --device 0`.
 
-For the integrated Traditional Chinese report of all RTX 3090 experiments, see [report_3090_zh.md](report_3090_zh.md).
+For the concise Traditional Chinese final report of the RTX 3090 experiments and the direct original-versus-final comparison, see [report_3090_zh.md](report_3090_zh.md). The six paired runs are in [bench_3090_final_ab_runs.csv](bench_3090_final_ab_runs.csv), with a [figure](bench_3090_final_ab.png).
 For the RTX 3090 reproduction and `k` × window-count study, see [bench_3090_window_sweep.md](bench_3090_window_sweep.md).
 For the follow-up parallel prefix-scan experiment and paired 3090 measurements, see [bench_3090_scan_experiment.md](bench_3090_scan_experiment.md).
 For the subsequent CPU window-parallelism study, see [bench_3090_cpu_windows.md](bench_3090_cpu_windows.md).
