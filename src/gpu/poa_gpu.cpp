@@ -53,6 +53,9 @@ int main(int argc, char** argv) {
 
         auto t_run = Clock::now();
         double fuse = 0, sort = 0, consensus = 0;
+#ifdef PARAPOA_PROFILE_STAGES
+        double task_build = 0, consensus_gen = 0, graph_stats = 0;
+#endif
 
         t0 = Clock::now();
         std::vector<poa::Graph> graphs(windows.size());
@@ -115,6 +118,9 @@ int main(int argc, char** argv) {
 #endif
         int steps = 0;
         for (size_t start = 0; start < max_reads; start += opt.k, ++steps) {
+#ifdef PARAPOA_PROFILE_STAGES
+            auto t_task_build = Clock::now();
+#endif
             tasks.clear();
             owners.clear();
             for (size_t w = 0; w < windows.size(); ++w) {
@@ -129,6 +135,9 @@ int main(int argc, char** argv) {
             }
 #ifdef PARAPOA_PARALLEL_WINDOWS
             task_begin[windows.size()] = tasks.size();
+#endif
+#ifdef PARAPOA_PROFILE_STAGES
+            task_build += Since(t_task_build);
 #endif
 
             std::vector<poa::Alignment> alns = aligner.Align(tasks);
@@ -239,10 +248,21 @@ int main(int argc, char** argv) {
         t0 = Clock::now();
         std::vector<std::string> cons(windows.size());
         poa::GraphStats stats;
+#ifdef PARAPOA_PROFILE_STAGES
+        for (size_t w = 0; w < windows.size(); ++w) {
+            auto t_part = Clock::now();
+            cons[w] = graphs[w].Consensus();
+            consensus_gen += Since(t_part);
+            t_part = Clock::now();
+            stats.Add(graphs[w]);
+            graph_stats += Since(t_part);
+        }
+#else
         for (size_t w = 0; w < windows.size(); ++w) {
             cons[w] = graphs[w].Consensus();
             stats.Add(graphs[w]);
         }
+#endif
         consensus += Since(t0);
         double run = Since(t_run);
 
@@ -278,6 +298,24 @@ int main(int argc, char** argv) {
                      init_graph, fuse, 100 * fuse / run, sort, 100 * sort / run,
                      consensus, 100 * consensus / run,
                      run);
+#ifdef PARAPOA_PROFILE_STAGES
+        std::fprintf(stderr,
+                     "batchsize  %.6f s  (part of pack)\n"
+                     "graphpack  %.6f s  (part of pack)\n"
+                     "readpack   %.6f s  (part of pack)\n"
+                     "taskdesc   %.6f s  (part of pack)\n"
+                     "packother  %.6f s  (remaining pack overhead and timers)\n"
+                     "taskbuild  %.6f s  (outside pack)\n"
+                     "readfuse   %.6f s  (fuse excluding initgraph)\n"
+                     "consgen    %.6f s  (part of consensus)\n"
+                     "graphstats %.6f s  (part of consensus)\n"
+                     "vram_initial_mib %.1f\n"
+                     "vram_peak_mib    %.1f\n",
+                     a.batch_sizing, a.graph_pack, a.read_pack, a.task_desc,
+                     a.pack - a.batch_sizing - a.graph_pack - a.read_pack - a.task_desc,
+                     task_build, fuse - init_graph, consensus_gen, graph_stats,
+                     a.gpu_used_initial_mib, a.gpu_used_peak_mib);
+#endif
 #ifdef PARAPOA_WINDOW_DIAGNOSTICS
         std::fprintf(stderr,
                      "diag_init_graph       %.6f s\n"

@@ -235,6 +235,10 @@ Aligner::Aligner(int device, const Scoring& sc) : impl_(std::make_unique<Impl>()
     size_t free_mem = 0, total_mem = 0;
     CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
     impl_->h_budget = free_mem / 10 * 6 / sizeof(int);
+#ifdef PARAPOA_PROFILE_STAGES
+    stats_.gpu_used_initial_mib = static_cast<double>(total_mem - free_mem) / (1024 * 1024);
+    stats_.gpu_used_peak_mib = stats_.gpu_used_initial_mib;
+#endif
 }
 
 Aligner::~Aligner() = default;
@@ -261,6 +265,9 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
             work += static_cast<long long>(tasks[j].graph->size()) * tasks[j].read->size();
             ++j;
         }
+#ifdef PARAPOA_PROFILE_STAGES
+        stats_.batch_sizing += Since(t0);
+#endif
 
         // Pack the graphs (once each) and the reads of tasks i..j-1.
         m.h_graphs.clear();
@@ -274,6 +281,9 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
         long long h_off = 0;
         int out_off = 0;
         for (size_t t = i; t < j; ++t) {
+#ifdef PARAPOA_PROFILE_STAGES
+            auto t_part = Clock::now();
+#endif
             const Graph* g = tasks[t].graph;
             auto [it, added] = graph_id.emplace(g, static_cast<int>(m.h_graphs.size()));
             if (added) {
@@ -288,12 +298,23 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
                     m.h_pred_off.push_back(static_cast<int>(m.h_preds.size()));
                 }
             }
+#ifdef PARAPOA_PROFILE_STAGES
+            stats_.graph_pack += Since(t_part);
+            t_part = Clock::now();
+#endif
             const std::string& read = *tasks[t].read;
             const int len = static_cast<int>(read.size());
             m.h_tasks.push_back({it->second, static_cast<int>(m.h_reads.size()), len, out_off, h_off});
-            m.h_reads.insert(m.h_reads.end(), read.begin(), read.end());
             h_off += static_cast<long long>(g->size() + 1) * (len + 1);
             out_off += g->size() + len;
+#ifdef PARAPOA_PROFILE_STAGES
+            stats_.task_desc += Since(t_part);
+            t_part = Clock::now();
+#endif
+            m.h_reads.insert(m.h_reads.end(), read.begin(), read.end());
+#ifdef PARAPOA_PROFILE_STAGES
+            stats_.read_pack += Since(t_part);
+#endif
         }
         stats_.pack += Since(t0);
 
@@ -340,6 +361,14 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
             }
         }
         stats_.unpack += Since(t0);
+#ifdef PARAPOA_PROFILE_STAGES
+        // All grow-only device buffers are still live here; allocations for
+        // this batch have completed. The sample includes other GPU users.
+        size_t free_mem = 0, total_mem = 0;
+        CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
+        stats_.gpu_used_peak_mib = std::max(
+            stats_.gpu_used_peak_mib, static_cast<double>(total_mem - free_mem) / (1024 * 1024));
+#endif
 
         stats_.cells += work;
         stats_.tasks += static_cast<int64_t>(j - i);

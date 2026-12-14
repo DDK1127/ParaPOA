@@ -61,3 +61,5 @@ CUDA_VISIBLE_DEVICES=0 python3 tools/bench_final_ab.py --repeats 6
 ```
 
 量測腳本使用 `build/bin/poa_gpu`（四項開關均 `OFF`）與 `build_scan_windows_dynamic_init/bin/poa_gpu`（四項開關均 `ON`），並檢查每輪輸出雜湊。先前各 A/B 的設定、逐次量測與完整指令見上方連結。
+
+後續固定四項優化、`k=8` 分析 100–10,000 windows 的 CPU 子階段與規模效能，見[window scalability 實驗](bench_3090_window_scaling_profile.md)。

@@ -8,6 +8,7 @@ For the follow-up parallel prefix-scan experiment and paired 3090 measurements, 
 For the subsequent CPU window-parallelism study, see [bench_3090_cpu_windows.md](bench_3090_cpu_windows.md).
 For the follow-up study of CPU fusion scaling and window scheduling, see [bench_3090_cpu_scaling.md](bench_3090_cpu_scaling.md).
 For the worker CPU-time check and initial graph parallelism experiment, see [bench_3090_cpu_init.md](bench_3090_cpu_init.md).
+For the four-optimization RTX 3090 CPU-stage profile and 100–10,000 window scalability experiment, see [bench_3090_window_scaling_profile.md](bench_3090_window_scaling_profile.md).
 
 Setup: lab server, Intel Xeon w5-3423 (CPU runs are single-threaded), one RTX A6000, CUDA 12.4. Times are the median of 3 runs and exclude file loading. "DP" is the alignment time: `align` for the CPU, the kernel time for the GPU. Identity is measured against the simulated truth.
 

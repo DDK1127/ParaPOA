@@ -6,6 +6,7 @@ build_scan_windows_diag/
 build_scan_windows_dynamic/
 build_scan_windows_dynamic_diag/
 build_scan_windows_dynamic_init/
+build_scan_windows_dynamic_init_profile/
 bin/
 
 # generated datasets
