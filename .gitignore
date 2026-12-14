@@ -10,6 +10,7 @@ build_scan_windows_dynamic_init_profile/
 build_windows_dynamic_init/
 build_scan_windows_init/
 build_profile/
+build_cpu_opt_*/
 bin/
 
 # generated datasets

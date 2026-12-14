@@ -11,6 +11,7 @@ For the worker CPU-time check and initial graph parallelism experiment, see [ben
 For the four-optimization RTX 3090 CPU-stage profile and 100–10,000 window scalability experiment, see [bench_3090_window_scaling_profile.md](bench_3090_window_scaling_profile.md).
 For the controlled CPU packing/consensus regression analysis (affinity, OpenMP waiting, optimization toggles, NUMA, and matched substage profiling), see [bench_3090_cpu_regression.md](bench_3090_cpu_regression.md).
 For the paired `PROFILE_STAGES=ON/OFF` overhead check at 2,000 windows, see [bench_3090_profile_overhead.md](bench_3090_profile_overhead.md).
+For the three CPU post-processing optimizations and their paired RTX 3090 benchmark, see [bench_3090_cpu_postprocess.md](bench_3090_cpu_postprocess.md).
 
 Setup: lab server, Intel Xeon w5-3423 (CPU runs are single-threaded), one RTX A6000, CUDA 12.4. Times are the median of 3 runs and exclude file loading. "DP" is the alignment time: `align` for the CPU, the kernel time for the GPU. Identity is measured against the simulated truth.
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <exception>
 #include <unordered_map>
 
 #include <cuda_runtime.h>
@@ -270,6 +271,95 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
 #endif
 
         // Pack the graphs (once each) and the reads of tasks i..j-1.
+#ifdef PARAPOA_PARALLEL_PACKING
+        // First assign each distinct graph its original first-use index, size
+        // its node/pred arrays, and compute non-overlapping prefix offsets.
+        std::unordered_map<const Graph*, int> graph_id;
+        std::vector<const Graph*> graph_ptrs;
+        std::vector<size_t> node_begin(1, 0), pred_begin(1, 0);
+#ifdef PARAPOA_PROFILE_STAGES
+        auto t_part = Clock::now();
+#endif
+        for (size_t t = i; t < j; ++t) {
+            const Graph* g = tasks[t].graph;
+            const auto [it, added] = graph_id.emplace(g, static_cast<int>(graph_ptrs.size()));
+            if (!added) continue;
+            graph_ptrs.push_back(g);
+            node_begin.push_back(node_begin.back() + g->size());
+            size_t predecessors = 0;
+            for (const Node& node : g->nodes())
+                predecessors += std::max<size_t>(node.in.size(), 1);
+            pred_begin.push_back(pred_begin.back() + predecessors);
+        }
+#ifdef PARAPOA_PROFILE_STAGES
+        stats_.graph_pack += Since(t_part);
+        t_part = Clock::now();
+#endif
+        const size_t batch_size = j - i;
+        std::vector<int> task_graph(batch_size);
+        std::vector<size_t> read_begin(batch_size);
+        std::vector<long long> h_begin(batch_size);
+        std::vector<int> out_begin(batch_size);
+        size_t read_count = 0;
+        long long h_off = 0;
+        int out_off = 0;
+        for (size_t local = 0; local < batch_size; ++local) {
+            const Task& task = tasks[i + local];
+            task_graph[local] = graph_id.at(task.graph);
+            read_begin[local] = read_count;
+            h_begin[local] = h_off;
+            out_begin[local] = out_off;
+            const int len = static_cast<int>(task.read->size());
+            read_count += len;
+            h_off += static_cast<long long>(task.graph->size() + 1) * (len + 1);
+            out_off += task.graph->size() + len;
+        }
+#ifdef PARAPOA_PROFILE_STAGES
+        stats_.task_desc += Since(t_part);
+        t_part = Clock::now();
+#endif
+        m.h_graphs.resize(graph_ptrs.size());
+        m.h_base.resize(node_begin.back());
+        m.h_sink.resize(node_begin.back());
+        m.h_pred_off.assign(node_begin.back() + 1, 0);
+        m.h_preds.resize(pred_begin.back());
+        m.h_tasks.resize(batch_size);
+        m.h_reads.resize(read_count);
+
+        // Each graph owns a distinct slice of every staging array.
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::ptrdiff_t gi = 0; gi < static_cast<std::ptrdiff_t>(graph_ptrs.size()); ++gi) {
+            const Graph& g = *graph_ptrs[gi];
+            const size_t n0 = node_begin[gi];
+            size_t p = pred_begin[gi];
+            m.h_graphs[gi] = {static_cast<int>(n0), g.size()};
+            const auto& nodes = g.nodes();
+            const auto& rank = g.rank();
+            const auto& order = g.order();
+            for (size_t r = 0; r < order.size(); ++r) {
+                const Node& node = nodes[order[r]];
+                m.h_base[n0 + r] = node.base;
+                m.h_sink[n0 + r] = node.out.empty();
+                for (int predecessor : node.in) m.h_preds[p++] = rank[predecessor] + 1;
+                if (node.in.empty()) m.h_preds[p++] = 0;
+                m.h_pred_off[n0 + r + 1] = static_cast<int>(p);
+            }
+        }
+#ifdef PARAPOA_PROFILE_STAGES
+        stats_.graph_pack += Since(t_part);
+        t_part = Clock::now();
+#endif
+#pragma omp parallel for schedule(static)
+        for (std::ptrdiff_t local = 0; local < static_cast<std::ptrdiff_t>(batch_size); ++local) {
+            const std::string& read = *tasks[i + local].read;
+            m.h_tasks[local] = {task_graph[local], static_cast<int>(read_begin[local]),
+                                static_cast<int>(read.size()), out_begin[local], h_begin[local]};
+            std::copy(read.begin(), read.end(), m.h_reads.begin() + read_begin[local]);
+        }
+#ifdef PARAPOA_PROFILE_STAGES
+        stats_.read_pack += Since(t_part);
+#endif
+#else
         m.h_graphs.clear();
         m.h_tasks.clear();
         m.h_base.clear();
@@ -316,6 +406,7 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
             stats_.read_pack += Since(t_part);
 #endif
         }
+#endif
         stats_.pack += Since(t0);
 
         t0 = Clock::now();
@@ -348,6 +439,33 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
 
         // Unpack: rows back to node ids, pairs back to start-to-end order.
         t0 = Clock::now();
+#ifdef PARAPOA_PARALLEL_UNPACKING
+        // Validate before entering OpenMP: exceptions cannot cross its workers.
+        for (size_t t = i; t < j; ++t)
+            if (m.h_out_len[t - i] < 0) throw std::logic_error("GPU traceback failed");
+        std::exception_ptr unpack_error;
+#pragma omp parallel for schedule(dynamic, 64)
+        for (std::ptrdiff_t local = 0; local < static_cast<std::ptrdiff_t>(j - i); ++local) {
+            try {
+                const size_t t = i + local;
+                const int cnt = m.h_out_len[local];
+                const auto& order = tasks[t].graph->order();
+                const int2* o = m.h_out.data() + m.h_tasks[local].out_off;
+                Alignment& aln = result[t];
+                aln.resize(cnt);
+                for (int q = 0; q < cnt; ++q) {
+                    const int2 p = o[cnt - 1 - q];
+                    aln[q] = {p.x == 0 ? -1 : order[p.x - 1], p.y};
+                }
+            } catch (...) {
+#pragma omp critical
+                {
+                    if (!unpack_error) unpack_error = std::current_exception();
+                }
+            }
+        }
+        if (unpack_error) std::rethrow_exception(unpack_error);
+#else
         for (size_t t = i; t < j; ++t) {
             const int cnt = m.h_out_len[t - i];
             if (cnt < 0) throw std::logic_error("GPU traceback failed");
@@ -360,6 +478,7 @@ std::vector<Alignment> Aligner::Align(const std::vector<Task>& tasks) {
                 aln[q] = {p.x == 0 ? -1 : order[p.x - 1], p.y};
             }
         }
+#endif
         stats_.unpack += Since(t0);
 #ifdef PARAPOA_PROFILE_STAGES
         // All grow-only device buffers are still live here; allocations for

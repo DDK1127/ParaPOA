@@ -21,8 +21,10 @@
 #include "gpu/gpu_align.hpp"
 #include "io.hpp"
 
-#ifdef PARAPOA_WINDOW_DIAGNOSTICS
+#if defined(PARAPOA_WINDOW_DIAGNOSTICS) || defined(PARAPOA_PARALLEL_CONSENSUS)
 #include <omp.h>
+#endif
+#ifdef PARAPOA_WINDOW_DIAGNOSTICS
 #include <time.h>
 
 // Each worker writes its own cache line so the timer cannot create false sharing.
@@ -248,7 +250,50 @@ int main(int argc, char** argv) {
         t0 = Clock::now();
         std::vector<std::string> cons(windows.size());
         poa::GraphStats stats;
+#ifdef PARAPOA_PARALLEL_CONSENSUS
+        struct alignas(64) LocalStats {
+            poa::GraphStats graph;
 #ifdef PARAPOA_PROFILE_STAGES
+            double consgen = 0, graphstats = 0;
+#endif
+        };
+        std::vector<LocalStats> local_stats(omp_get_max_threads());
+        std::exception_ptr consensus_error;
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::ptrdiff_t wi = 0; wi < static_cast<std::ptrdiff_t>(windows.size()); ++wi) {
+            try {
+                const size_t w = static_cast<size_t>(wi);
+                LocalStats& local = local_stats[omp_get_thread_num()];
+#ifdef PARAPOA_PROFILE_STAGES
+                auto t_part = Clock::now();
+#endif
+                cons[w] = graphs[w].Consensus();
+#ifdef PARAPOA_PROFILE_STAGES
+                local.consgen += Since(t_part);
+                t_part = Clock::now();
+#endif
+                local.graph.Add(graphs[w]);
+#ifdef PARAPOA_PROFILE_STAGES
+                local.graphstats += Since(t_part);
+#endif
+            } catch (...) {
+#pragma omp critical
+                {
+                    if (!consensus_error) consensus_error = std::current_exception();
+                }
+            }
+        }
+        if (consensus_error) std::rethrow_exception(consensus_error);
+        for (const LocalStats& local : local_stats) {
+            stats.windows += local.graph.windows;
+            stats.nodes += local.graph.nodes;
+            stats.duplicates += local.graph.duplicates;
+#ifdef PARAPOA_PROFILE_STAGES
+            consensus_gen += local.consgen;
+            graph_stats += local.graphstats;
+#endif
+        }
+#elif defined(PARAPOA_PROFILE_STAGES)
         for (size_t w = 0; w < windows.size(); ++w) {
             auto t_part = Clock::now();
             cons[w] = graphs[w].Consensus();
