@@ -1,0 +1,4 @@
+variant,process_wall_s,pack_s,h2d_s,kernel_s,d2h_s,unpack_s,fuse_s,toposort_s,consensus_s,total_s,initgpu_s,packgpu_s,fusegpu_s,topogpu_s,consgpu_s,statsgpu_s,outpack_s,schedule_s,stateexp_s,speedup_median,reads_per_second_hybrid,reads_per_second_resident
+hybrid,3.2343862359412014,0.209,0.022,0.276,0.217,0.144,1.046,0.181,0.066,2.269,,,,,,,,,,,,
+resident,0.9197403322905302,,0.004884,0.336763,0.000614,,,,,0.500636,0.001593,0.01348,0.051859,0.021345,0.003825,0.004094,0.000174,0.000466,7.7e-05,,,
+paired,,,,,,,,,,,,,,,,,,,,4.436796668002855,26443.36712208021,119847.55391142468

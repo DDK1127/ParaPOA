@@ -94,9 +94,12 @@ if(PARAPOA_CUDA)
     add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
     add_executable(gpu_check src/gpu/gpu_check.cu)
     add_executable(poa_gpu src/gpu/poa_gpu.cpp src/gpu/gpu_align.cu)
+    add_executable(poa_gpu_resident src/gpu/poa_gpu_resident.cu)
     target_link_libraries(poa_gpu PRIVATE poa_core)
+    target_link_libraries(poa_gpu_resident PRIVATE poa_core)
     if(PARAPOA_PARALLEL_SCAN)
       target_compile_definitions(poa_gpu PRIVATE PARAPOA_PARALLEL_SCAN=1)
+      target_compile_definitions(poa_gpu_resident PRIVATE PARAPOA_PARALLEL_SCAN=1)
     endif()
     if(PARAPOA_PROFILE_STAGES)
       target_compile_definitions(poa_gpu PRIVATE PARAPOA_PROFILE_STAGES=1)
@@ -152,6 +155,11 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/golden.py
                      --poa $<TARGET_FILE:poa_gpu> --workdir ${CMAKE_BINARY_DIR}/golden_gpu)
     set_tests_properties(golden_gpu PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME golden_gpu_resident
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/golden.py
+                     --poa $<TARGET_FILE:poa_gpu_resident>
+                     --workdir ${CMAKE_BINARY_DIR}/golden_gpu_resident)
+    set_tests_properties(golden_gpu_resident PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   add_test(NAME e2e
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e.py
