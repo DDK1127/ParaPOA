@@ -1,0 +1,12 @@
+session,repeat,baseline,optimized,baseline_total_s,optimized_total_s,paired_speedup
+A,1,Original,Four optimizations,5.884,2.789,2.1097167
+A,2,Original,Four optimizations,6.208,2.836,2.1889986
+A,3,Original,Four optimizations,5.649,2.338,2.4161677
+A,4,Original,Four optimizations,6.007,2.342,2.5649018
+A,5,Original,Four optimizations,5.804,2.317,2.5049633
+A,6,Original,Four optimizations,5.809,2.319,2.5049590
+B,1,Four optimizations,Seven optimizations,1.873,1.415,1.3236749
+B,2,Four optimizations,Seven optimizations,1.839,1.276,1.4412226
+B,3,Four optimizations,Seven optimizations,1.75,1.342,1.3040238
+B,4,Four optimizations,Seven optimizations,2.232,1.328,1.6807229
+B,5,Four optimizations,Seven optimizations,2.258,1.353,1.6688840
