@@ -14,7 +14,7 @@
 #include <vector>
 
 #include <cuda_runtime.h>
-#ifdef PARAPOA_PARALLEL_SCAN
+#if defined(PARAPOA_PARALLEL_SCAN) || defined(PARAPOA_GPU_CSR_SNAPSHOT)
 #include <cub/block/block_scan.cuh>
 #endif
 
@@ -129,12 +129,79 @@ __global__ void PackKernel(const Graph* graphs, const Read* reads, Task* tasks,
     }
 }
 
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+// Each window owns [node_off, node_off + node_cap) in base/sink, a separate
+// [node_off + w, node_off + w + node_cap] in pred_off, and
+// [node_off + edge_off, node_off + edge_off + node_cap + edge_cap) in preds.
+// The extra predecessor entry per source node covers virtual row 0.
+__global__ void CsrSizeKernel(const Graph* graphs, const Node* nodes, const int* order,
+                              char* base, char* sink, int* pred_count, int windows) {
+    const int w = blockIdx.x;
+    if (w >= windows) return;
+    const Graph g = graphs[w];
+    const int off = g.node_off + w;
+    for (int row = threadIdx.x; row < g.n; row += blockDim.x) {
+        const Node node = nodes[g.node_off + order[g.node_off + row]];
+        base[g.node_off + row] = node.base;
+        sink[g.node_off + row] = node.out_head < 0;
+        pred_count[off + row] = max(node.in_count, 1);
+    }
+}
+
+__global__ void CsrPrefixKernel(const Graph* graphs, const int* pred_count,
+                                int* pred_off, int windows) {
+    const int w = blockIdx.x;
+    if (w >= windows) return;
+    const Graph g = graphs[w];
+    const int off = g.node_off + w;
+    using Scan = cub::BlockScan<int, kThreads, cub::BLOCK_SCAN_WARP_SCANS>;
+    __shared__ typename Scan::TempStorage storage;
+    int carry = 0;
+    for (int begin = 0; begin < g.n; begin += kThreads) {
+        const int row = begin + threadIdx.x;
+        const int count = row < g.n ? pred_count[off + row] : 0;
+        int prefix, aggregate;
+        Scan(storage).InclusiveScan(count, prefix, cub::Sum(), aggregate);
+        if (row < g.n) pred_off[off + row] = carry + prefix - count;
+        carry += aggregate;
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) pred_off[off + g.n] = carry;
+}
+
+__global__ void CsrFillKernel(Graph* graphs, const Node* nodes, const Edge* edges,
+                              const int* order, const int* rank, const int* pred_off,
+                              int* preds, int windows) {
+    const int w = blockIdx.x;
+    if (w >= windows) return;
+    Graph& g = graphs[w];
+    const int off = g.node_off + w;
+    const int pred_base = g.node_off + g.edge_off;
+    if (threadIdx.x == 0 && pred_off[off + g.n] > g.node_cap + g.edge_cap)
+        g.error = 8;
+    __syncthreads();
+    if (g.error) return;
+    for (int row = threadIdx.x; row < g.n; row += blockDim.x) {
+        const Node node = nodes[g.node_off + order[g.node_off + row]];
+        int out = pred_base + pred_off[off + row];
+        if (node.in_head < 0) preds[out] = 0;
+        else for (int e = node.in_head; e >= 0; e = edges[g.edge_off + e].next_in)
+            preds[out++] = rank[g.node_off + edges[g.edge_off + e].from] + 1;
+    }
+}
+#endif
+
 // Same DP recurrence, 128-thread prefix scan, scoring, and traceback tie order
 // as the Hybrid AlignKernel; graph rows now reference resident node/edge pools.
 __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* edges,
                             const int* order, const int* rank, const Task* tasks,
                             const char* input, int* H, int2* out, int* out_len,
-                            int match, int mismatch, int gap) {
+                            int match, int mismatch, int gap
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+                            , const char* csr_base, const char* csr_sink,
+                            const int* csr_pred_off, const int* csr_preds
+#endif
+                            ) {
     const Task t = tasks[blockIdx.x];
     const Graph g = graphs[t.window];
     const int cols = t.len + 1;
@@ -145,25 +212,46 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
     for (int j = threadIdx.x; j < cols; j += blockDim.x) Hb[j] = j * gap;
     __syncthreads();
     for (int r = 1; r <= g.n; ++r) {
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+        const int node_id = g.node_off + r - 1;
+        const char b = csr_base[node_id];
+        const int p0 = csr_pred_off[node_id + t.window];
+        const int p1 = csr_pred_off[node_id + t.window + 1];
+        const int pred_base = g.node_off + g.edge_off;
+#else
         const int v = order[g.node_off + r - 1];
         const Node& node = nodes[g.node_off + v];
+#endif
         int* cur = row(r);
         for (int j = threadIdx.x; j < cols; j += blockDim.x) {
-            const int s = (j > 0 && node.base == read[j - 1]) ? match : mismatch;
+            const int s = (j > 0 &&
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+                           b
+#else
+                           node.base
+#endif
+                           == read[j - 1]) ? match : mismatch;
             int value = kNegInf;
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+            for (int q = p0; q < p1; ++q) {
+                const int* prev = row(csr_preds[pred_base + q]);
+#else
             for (int e = node.in_head; e >= 0; e = edges[g.edge_off + e].next_in) {
                 const int predecessor = edges[g.edge_off + e].from;
                 const int* prev = row(rank[g.node_off + predecessor] + 1);
+#endif
                 int candidate = prev[j] + gap;
                 if (j > 0) candidate = max(candidate, prev[j - 1] + s);
                 value = max(value, candidate);
             }
+#ifndef PARAPOA_GPU_CSR_SNAPSHOT
             if (node.in_head < 0) {
                 const int* prev = row(0);
                 int candidate = prev[j] + gap;
                 if (j > 0) candidate = max(candidate, prev[j - 1] + s);
                 value = max(value, candidate);
             }
+#endif
             cur[j] = value;
         }
         __syncthreads();
@@ -192,8 +280,12 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
 
     int best_r = -1, best = 0;
     for (int r = 1; r <= g.n; ++r) {
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+        if (!csr_sink[g.node_off + r - 1]) continue;
+#else
         const int v = order[g.node_off + r - 1];
         if (nodes[g.node_off + v].out_head >= 0) continue;
+#endif
         const int h = row(r)[t.len];
         if (best_r < 0 || h > best) { best_r = r; best = h; }
     }
@@ -201,34 +293,62 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
     int cnt = 0, r = best_r, j = t.len;
     while (r != 0 || j != 0) {
         if (r == 0) { output[cnt++] = make_int2(0, j - 1); --j; continue; }
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+        const int node_id = g.node_off + r - 1;
+        const int p0 = csr_pred_off[node_id + t.window];
+        const int p1 = csr_pred_off[node_id + t.window + 1];
+        const int pred_base = g.node_off + g.edge_off;
+        const char b = csr_base[node_id];
+#else
         const int v = order[g.node_off + r - 1];
         const Node& node = nodes[g.node_off + v];
+#endif
         const int h = row(r)[j];
         bool moved = false;
         if (j > 0) {
-            const int s = (node.base == read[j - 1]) ? match : mismatch;
+            const int s = (
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+                           b
+#else
+                           node.base
+#endif
+                           == read[j - 1]) ? match : mismatch;
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+            for (int q = p0; q < p1 && !moved; ++q) {
+                const int p = csr_preds[pred_base + q];
+#else
             for (int e = node.in_head; e >= 0 && !moved; e = edges[g.edge_off + e].next_in) {
                 const int p = rank[g.node_off + edges[g.edge_off + e].from] + 1;
+#endif
                 if (h == row(p)[j - 1] + s) {
                     output[cnt++] = make_int2(r, j - 1);
                     r = p; --j; moved = true;
                 }
             }
+#ifndef PARAPOA_GPU_CSR_SNAPSHOT
             if (node.in_head < 0 && h == row(0)[j - 1] + s) {
                 output[cnt++] = make_int2(r, j - 1);
                 r = 0; --j; moved = true;
             }
+#endif
         }
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+        for (int q = p0; q < p1 && !moved; ++q) {
+            const int p = csr_preds[pred_base + q];
+#else
         for (int e = node.in_head; e >= 0 && !moved; e = edges[g.edge_off + e].next_in) {
             const int p = rank[g.node_off + edges[g.edge_off + e].from] + 1;
+#endif
             if (h == row(p)[j] + gap) {
                 output[cnt++] = make_int2(r, -1);
                 r = p; moved = true;
             }
         }
+#ifndef PARAPOA_GPU_CSR_SNAPSHOT
         if (node.in_head < 0 && !moved && h == row(0)[j] + gap) {
             output[cnt++] = make_int2(r, -1); r = 0; moved = true;
         }
+#endif
         if (!moved && j > 0 && h == row(r)[j - 1] + gap) {
             output[cnt++] = make_int2(0, j - 1); --j; moved = true;
         }
@@ -506,7 +626,7 @@ template <class F> double Launch(F launch) {
 }
 
 struct Timings {
-    double init = 0, pack = 0, align = 0, fusion = 0, topo = 0;
+    double init = 0, csr = 0, pack = 0, align = 0, fusion = 0, topo = 0;
     double consensus = 0, graph_stats = 0, output_pack = 0;
     double h2d = 0, d2h = 0, scheduling = 0, state_export = 0, validation = 0;
     size_t h2d_bytes = 0, d2h_bytes = 0;
@@ -528,6 +648,10 @@ struct Engine {
     Buffer<int2> out;
     Buffer<State> states;
     Buffer<Totals> totals;
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+    Buffer<char> csr_base, csr_sink;
+    Buffer<int> csr_pred_count, csr_pred_off, csr_preds;
+#endif
     std::vector<Graph> host_graphs;
     std::vector<Read> host_reads;
     std::vector<char> host_input;
@@ -593,9 +717,22 @@ struct Engine {
         size_t free = 0, total = 0;
         CUDA_CHECK(cudaMemGetInfo(&free, &total));
         h_budget = free / 10 * 5 / sizeof(int);
+        if (const char* fixed = std::getenv("PARAPOA_H_BUDGET_CELLS")) {
+            const size_t requested = std::stoull(fixed);
+            if (!requested || requested > h_budget)
+                throw std::runtime_error("PARAPOA_H_BUDGET_CELLS exceeds available DP budget");
+            h_budget = requested;
+        }
         H.Reserve(h_budget);
         CUDA_CHECK(cudaMemGetInfo(&free, &total));
         out_budget = free / 10 * 7 / sizeof(int2);
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+        csr_base.Reserve(node_total);
+        csr_sink.Reserve(node_total);
+        csr_pred_count.Reserve(node_total + windows.size());
+        csr_pred_off.Reserve(node_total + windows.size());
+        csr_preds.Reserve(node_total + edge_total);
+#endif
         SampleVram();
     }
 
@@ -648,6 +785,20 @@ struct Engine {
         for (const auto& window : windows)
             max_reads = std::max(max_reads, static_cast<int>(window.reads.size()));
         for (int step = 0; step < max_reads; step += k) {
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+            timing.csr += Launch([&] {
+                CsrSizeKernel<<<count, kThreads>>>(graphs.ptr, nodes.ptr, order.ptr,
+                    csr_base.ptr, csr_sink.ptr, csr_pred_count.ptr, count);
+            });
+            timing.csr += Launch([&] {
+                CsrPrefixKernel<<<count, kThreads>>>(graphs.ptr, csr_pred_count.ptr,
+                    csr_pred_off.ptr, count);
+            });
+            timing.csr += Launch([&] {
+                CsrFillKernel<<<count, kThreads>>>(graphs.ptr, nodes.ptr, edges.ptr,
+                    order.ptr, rank.ptr, csr_pred_off.ptr, csr_preds.ptr, count);
+            });
+#endif
             const auto scheduling_start = Clock::now();
             host_task_begin[0] = 0;
             for (int w = 0; w < count; ++w) {
@@ -699,7 +850,11 @@ struct Engine {
                 timing.align += Launch([&] {
                     AlignKernel<<<task_count, kThreads>>>(
                         graphs.ptr, nodes.ptr, edges.ptr, order.ptr, rank.ptr, tasks.ptr,
-                        input.ptr, H.ptr, out.ptr, out_len.ptr, sc.match, sc.mismatch, sc.gap);
+                        input.ptr, H.ptr, out.ptr, out_len.ptr, sc.match, sc.mismatch, sc.gap
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+                        , csr_base.ptr, csr_sink.ptr, csr_pred_off.ptr, csr_preds.ptr
+#endif
+                    );
                 });
                 timing.fusion += Launch([&] {
                     FusionKernel<<<last - first, 128>>>(
@@ -809,6 +964,7 @@ int main(int argc, char** argv) {
             "gpu       %s\n"
             "load      %.6f s\n"
             "initgpu   %.6f s\n"
+            "csrgpu    %.6f s\n"
             "packgpu   %.6f s\n"
             "kernel    %.6f s\n"
             "fusegpu   %.6f s\n"
@@ -832,7 +988,7 @@ int main(int argc, char** argv) {
                 size_t n = 0; for (const auto& w : windows) n = std::max(n, w.reads.size());
                 return (n + opt.k - 1) / opt.k;
             })()), opt.check ? "  (checked)" : "", prop.name, load,
-            t.init, t.pack, t.align, t.fusion, t.topo, t.consensus, t.graph_stats,
+            t.init, t.csr, t.pack, t.align, t.fusion, t.topo, t.consensus, t.graph_stats,
             t.output_pack, t.h2d, t.h2d_bytes, t.d2h, t.d2h_bytes,
             t.scheduling, t.state_export, t.validation,
             t.initial_vram_mib, t.peak_vram_mib, t.tasks, t.batches, t.dp_cells, run,

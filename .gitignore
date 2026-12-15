@@ -12,6 +12,7 @@ build_scan_windows_init/
 build_profile/
 build_cpu_opt_*/
 build_gpu_resident/
+build_gpu_csr*/
 bin/
 
 # generated datasets
