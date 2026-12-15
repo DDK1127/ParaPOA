@@ -26,6 +26,11 @@ namespace {
 constexpr int kThreads = 128;
 constexpr int kAlignThreads = PARAPOA_ALIGN_THREADS;
 constexpr int kNegInf = INT_MIN / 2;
+#ifdef PARAPOA_DP_INT16
+using DPStorage = int16_t;
+#else
+using DPStorage = int;
+#endif
 
 #define CUDA_CHECK(call)                                                                  \
     do {                                                                                  \
@@ -194,10 +199,10 @@ __global__ void CsrFillKernel(Graph* graphs, const Node* nodes, const Edge* edge
 
 // Same DP recurrence, block-wide prefix scan, scoring, and traceback tie order
 // as the Hybrid AlignKernel; graph rows now reference resident node/edge pools.
-template <int BlockThreads>
+template <int BlockThreads, typename Storage>
 __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* edges,
                             const int* order, const int* rank, const Task* tasks,
-                            const char* input, int* H, int2* out, int* out_len,
+                            const char* input, Storage* H, int2* out, int* out_len,
                             int match, int mismatch, int gap
 #ifdef PARAPOA_GPU_CSR_SNAPSHOT
                             , const char* csr_base, const char* csr_sink,
@@ -208,7 +213,7 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
     const Graph g = graphs[t.window];
     const int cols = t.len + 1;
     const char* read = input + t.read_off;
-    int* Hb = H + t.h_off;
+    Storage* Hb = H + t.h_off;
     auto row = [&](int r) { return Hb + static_cast<long long>(r) * cols; };
 
     for (int j = threadIdx.x; j < cols; j += blockDim.x) Hb[j] = j * gap;
@@ -224,7 +229,7 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
         const int v = order[g.node_off + r - 1];
         const Node& node = nodes[g.node_off + v];
 #endif
-        int* cur = row(r);
+        Storage* cur = row(r);
         for (int j = threadIdx.x; j < cols; j += blockDim.x) {
             const int s = (j > 0 &&
 #ifdef PARAPOA_GPU_CSR_SNAPSHOT
@@ -236,11 +241,11 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
             int value = kNegInf;
 #ifdef PARAPOA_GPU_CSR_SNAPSHOT
             for (int q = p0; q < p1; ++q) {
-                const int* prev = row(csr_preds[pred_base + q]);
+                const Storage* prev = row(csr_preds[pred_base + q]);
 #else
             for (int e = node.in_head; e >= 0; e = edges[g.edge_off + e].next_in) {
                 const int predecessor = edges[g.edge_off + e].from;
-                const int* prev = row(rank[g.node_off + predecessor] + 1);
+                const Storage* prev = row(rank[g.node_off + predecessor] + 1);
 #endif
                 int candidate = prev[j] + gap;
                 if (j > 0) candidate = max(candidate, prev[j - 1] + s);
@@ -248,7 +253,7 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
             }
 #ifndef PARAPOA_GPU_CSR_SNAPSHOT
             if (node.in_head < 0) {
-                const int* prev = row(0);
+                const Storage* prev = row(0);
                 int candidate = prev[j] + gap;
                 if (j > 0) candidate = max(candidate, prev[j - 1] + s);
                 value = max(value, candidate);
@@ -632,7 +637,7 @@ struct Timings {
     double consensus = 0, graph_stats = 0, output_pack = 0;
     double h2d = 0, d2h = 0, scheduling = 0, state_export = 0, validation = 0;
     size_t h2d_bytes = 0, d2h_bytes = 0;
-    int batches = 0, tasks = 0;
+    int batches = 0, tasks = 0, int32_fallback_rounds = 0;
     long long dp_cells = 0;
     double initial_vram_mib = 0, peak_vram_mib = 0;
 };
@@ -645,7 +650,8 @@ struct Engine {
     Buffer<char> input, consensus, duplicate, compact;
     Buffer<int> order, rank, indeg, predecessor, lengths, offsets, total_len;
     Buffer<long long> score;
-    Buffer<int> duplicate_count, task_begin, out_len, H;
+    Buffer<int> duplicate_count, task_begin, out_len;
+    Buffer<DPStorage> H;
     Buffer<Task> tasks;
     Buffer<int2> out;
     Buffer<State> states;
@@ -718,7 +724,16 @@ struct Engine {
         host_task_begin.resize(windows.size() + 1);
         size_t free = 0, total = 0;
         CUDA_CHECK(cudaMemGetInfo(&free, &total));
-        h_budget = free / 10 * 5 / sizeof(int);
+        const size_t available_bytes = free / 10 * 5;
+        h_budget = available_bytes / sizeof(DPStorage);
+        if (const char* fixed = std::getenv("PARAPOA_H_BUDGET_BYTES")) {
+            const size_t requested = std::stoull(fixed);
+            if (!requested || requested > available_bytes)
+                throw std::runtime_error("PARAPOA_H_BUDGET_BYTES exceeds available DP budget");
+            if (std::getenv("PARAPOA_H_BUDGET_CELLS"))
+                throw std::runtime_error("set only one DP budget override: BYTES or CELLS");
+            h_budget = requested / sizeof(DPStorage);
+        }
         if (const char* fixed = std::getenv("PARAPOA_H_BUDGET_CELLS")) {
             const size_t requested = std::stoull(fixed);
             if (!requested || requested > h_budget)
@@ -763,7 +778,7 @@ struct Engine {
         if (const char* path = std::getenv("PARAPOA_BATCH_CSV")) {
             batch_csv.open(path);
             if (!batch_csv) throw std::runtime_error(std::string("cannot write ") + path);
-            batch_csv << "batch,step,first_window,last_window,tasks,dp_cells,out_pairs\n";
+            batch_csv << "batch,step,first_window,last_window,tasks,dp_cells,out_pairs,dp_storage_bits\n";
         }
         std::ofstream sizes_csv;
         if (const char* path = std::getenv("PARAPOA_GRAPH_SIZES_CSV")) {
@@ -787,6 +802,28 @@ struct Engine {
         for (const auto& window : windows)
             max_reads = std::max(max_reads, static_cast<int>(window.reads.size()));
         for (int step = 0; step < max_reads; step += k) {
+            size_t round_h_budget = h_budget;
+#ifdef PARAPOA_DP_INT16
+            bool use_int32 = false;
+            const int64_t max_abs = std::max({std::llabs(static_cast<int64_t>(sc.match)),
+                std::llabs(static_cast<int64_t>(sc.mismatch)),
+                std::llabs(static_cast<int64_t>(sc.gap))});
+            for (int w = 0; w < count; ++w) {
+                const Graph& g = host_graphs[w];
+                for (int r = step; r < g.read_count && r < step + k; ++r) {
+                    const int64_t steps = static_cast<int64_t>(host_states[w].n) +
+                        host_reads[g.read_begin + r].len;
+                    // Every finite path has at most n + read_len score terms.
+                    // The looser int32 bound also keeps scan offsets and the
+                    // negative-infinity accumulator well away from overflow.
+                    if (max_abs && steps > (INT_MAX / 8) / max_abs)
+                        throw std::runtime_error("scoring exceeds safe int32 DP range");
+                    if (max_abs && steps > INT16_MAX / max_abs) use_int32 = true;
+                }
+            }
+            if (use_int32) round_h_budget = h_budget / 2;
+            if (use_int32) ++timing.int32_fallback_rounds;
+#endif
 #ifdef PARAPOA_GPU_CSR_SNAPSHOT
             timing.csr += Launch([&] {
                 CsrSizeKernel<<<count, kThreads>>>(graphs.ptr, nodes.ptr, order.ptr,
@@ -826,10 +863,10 @@ struct Engine {
                         next_cells += static_cast<size_t>(host_states[last].n + 1) * (read.len + 1);
                         next_out += host_states[last].n + read.len;
                     }
-                    if (next_cells > h_budget || next_out > out_budget)
+                    if (next_cells > round_h_budget || next_out > out_budget)
                         throw std::runtime_error("one window's snapshot group exceeds GPU batch pool");
                     if (last > first &&
-                        (cells + next_cells > h_budget || out_pairs + next_out > out_budget)) break;
+                        (cells + next_cells > round_h_budget || out_pairs + next_out > out_budget)) break;
                     cells += next_cells;
                     out_pairs += next_out;
                     ++last;
@@ -841,7 +878,13 @@ struct Engine {
                 if (batch_csv)
                     batch_csv << timing.batches + 1 << ',' << step / k + 1 << ',' << first
                               << ',' << last << ',' << task_count << ',' << cells << ','
-                              << out_pairs << '\n';
+                              << out_pairs << ',' <<
+#ifdef PARAPOA_DP_INT16
+                              (use_int32 ? 32 : 16)
+#else
+                              32
+#endif
+                              << '\n';
                 tasks.Reserve(task_count);
                 out.Reserve(out_pairs);
                 out_len.Reserve(task_count);
@@ -850,7 +893,19 @@ struct Engine {
                     PackKernel<<<1, 1>>>(graphs.ptr, reads.ptr, tasks.ptr, first, last, step, k);
                 });
                 timing.align += Launch([&] {
-                    AlignKernel<kAlignThreads><<<task_count, kAlignThreads>>>(
+#ifdef PARAPOA_DP_INT16
+                    if (use_int32) {
+                        AlignKernel<kAlignThreads, int><<<task_count, kAlignThreads>>>(
+                            graphs.ptr, nodes.ptr, edges.ptr, order.ptr, rank.ptr, tasks.ptr,
+                            input.ptr, reinterpret_cast<int*>(H.ptr), out.ptr, out_len.ptr,
+                            sc.match, sc.mismatch, sc.gap
+#ifdef PARAPOA_GPU_CSR_SNAPSHOT
+                            , csr_base.ptr, csr_sink.ptr, csr_pred_off.ptr, csr_preds.ptr
+#endif
+                        );
+                    } else
+#endif
+                    AlignKernel<kAlignThreads, DPStorage><<<task_count, kAlignThreads>>>(
                         graphs.ptr, nodes.ptr, edges.ptr, order.ptr, rank.ptr, tasks.ptr,
                         input.ptr, H.ptr, out.ptr, out_len.ptr, sc.match, sc.mismatch, sc.gap
 #ifdef PARAPOA_GPU_CSR_SNAPSHOT
@@ -983,6 +1038,7 @@ int main(int argc, char** argv) {
             "vram_peak_mib    %.1f\n"
             "tasks %d batches %d\n"
             "dp_cells %lld\n"
+            "dp_int32_fallback_rounds %d\n"
             "total     %.6f s  (excluding load and output writing)\n"
             "graph     %.1f nodes/window, %lld duplicate nodes (%.2f%%)\n",
             windows.size(), engine.host_reads.size(), opt.k,
@@ -993,7 +1049,8 @@ int main(int argc, char** argv) {
             t.init, t.csr, t.pack, t.align, t.fusion, t.topo, t.consensus, t.graph_stats,
             t.output_pack, t.h2d, t.h2d_bytes, t.d2h, t.d2h_bytes,
             t.scheduling, t.state_export, t.validation,
-            t.initial_vram_mib, t.peak_vram_mib, t.tasks, t.batches, t.dp_cells, run,
+            t.initial_vram_mib, t.peak_vram_mib, t.tasks, t.batches, t.dp_cells,
+            t.int32_fallback_rounds, run,
             windows.empty() ? 0.0 : static_cast<double>(graph_totals.nodes) / windows.size(),
             graph_totals.duplicates,
             graph_totals.nodes ? 100.0 * graph_totals.duplicates / graph_totals.nodes : 0.0);
