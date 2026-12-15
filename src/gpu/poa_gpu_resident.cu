@@ -24,6 +24,7 @@
 namespace {
 
 constexpr int kThreads = 128;
+constexpr int kAlignThreads = PARAPOA_ALIGN_THREADS;
 constexpr int kNegInf = INT_MIN / 2;
 
 #define CUDA_CHECK(call)                                                                  \
@@ -191,8 +192,9 @@ __global__ void CsrFillKernel(Graph* graphs, const Node* nodes, const Edge* edge
 }
 #endif
 
-// Same DP recurrence, 128-thread prefix scan, scoring, and traceback tie order
+// Same DP recurrence, block-wide prefix scan, scoring, and traceback tie order
 // as the Hybrid AlignKernel; graph rows now reference resident node/edge pools.
+template <int BlockThreads>
 __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* edges,
                             const int* order, const int* rank, const Task* tasks,
                             const char* input, int* H, int2* out, int* out_len,
@@ -256,10 +258,10 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
         }
         __syncthreads();
 #ifdef PARAPOA_PARALLEL_SCAN
-        using BlockScan = cub::BlockScan<int, kThreads, cub::BLOCK_SCAN_WARP_SCANS>;
+        using BlockScan = cub::BlockScan<int, BlockThreads, cub::BLOCK_SCAN_WARP_SCANS>;
         __shared__ typename BlockScan::TempStorage scan_storage;
         int carry = INT_MIN;
-        for (int begin = 0; begin < cols; begin += kThreads) {
+        for (int begin = 0; begin < cols; begin += BlockThreads) {
             const int j = begin + threadIdx.x;
             const int input_value = j < cols ? cur[j] - j * gap : INT_MIN;
             int prefix, aggregate;
@@ -848,7 +850,7 @@ struct Engine {
                     PackKernel<<<1, 1>>>(graphs.ptr, reads.ptr, tasks.ptr, first, last, step, k);
                 });
                 timing.align += Launch([&] {
-                    AlignKernel<<<task_count, kThreads>>>(
+                    AlignKernel<kAlignThreads><<<task_count, kAlignThreads>>>(
                         graphs.ptr, nodes.ptr, edges.ptr, order.ptr, rank.ptr, tasks.ptr,
                         input.ptr, H.ptr, out.ptr, out_len.ptr, sc.match, sc.mismatch, sc.gap
 #ifdef PARAPOA_GPU_CSR_SNAPSHOT

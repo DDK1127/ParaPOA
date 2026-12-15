@@ -13,6 +13,7 @@ build_profile/
 build_cpu_opt_*/
 build_gpu_resident/
 build_gpu_csr*/
+build_gpu_align_*/
 bin/
 
 # generated datasets
