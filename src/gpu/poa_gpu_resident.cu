@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -510,6 +511,7 @@ struct Timings {
     double h2d = 0, d2h = 0, scheduling = 0, state_export = 0, validation = 0;
     size_t h2d_bytes = 0, d2h_bytes = 0;
     int batches = 0, tasks = 0;
+    long long dp_cells = 0;
     double initial_vram_mib = 0, peak_vram_mib = 0;
 };
 
@@ -618,12 +620,30 @@ struct Engine {
                                  int k, const poa::Scoring& sc, bool check,
                                  Totals& graph_totals) {
         const int count = static_cast<int>(windows.size());
+        std::ofstream batch_csv;
+        if (const char* path = std::getenv("PARAPOA_BATCH_CSV")) {
+            batch_csv.open(path);
+            if (!batch_csv) throw std::runtime_error(std::string("cannot write ") + path);
+            batch_csv << "batch,step,first_window,last_window,tasks,dp_cells,out_pairs\n";
+        }
+        std::ofstream sizes_csv;
+        if (const char* path = std::getenv("PARAPOA_GRAPH_SIZES_CSV")) {
+            sizes_csv.open(path);
+            if (!sizes_csv) throw std::runtime_error(std::string("cannot write ") + path);
+            sizes_csv << "step,window,nodes\n";
+        }
+        auto dump_sizes = [&](int step) {
+            if (sizes_csv)
+                for (int w = 0; w < count; ++w)
+                    sizes_csv << step << ',' << w << ',' << host_states[w].n << '\n';
+        };
         Prepare(windows);
         timing.init += Launch([&] {
             InitKernel<<<count, 128>>>(graphs.ptr, nodes.ptr, edges.ptr,
                                        order.ptr, rank.ptr, input.ptr, count);
         });
         ExportStates();
+        dump_sizes(1);
         int max_reads = 0;
         for (const auto& window : windows)
             max_reads = std::max(max_reads, static_cast<int>(window.reads.size()));
@@ -664,6 +684,11 @@ struct Engine {
                 const int first_task = host_task_begin[first];
                 const int task_count = host_task_begin[last] - first_task;
                 timing.scheduling += Seconds(batch_start);
+                timing.dp_cells += static_cast<long long>(cells);
+                if (batch_csv)
+                    batch_csv << timing.batches + 1 << ',' << step / k + 1 << ',' << first
+                              << ',' << last << ',' << task_count << ',' << cells << ','
+                              << out_pairs << '\n';
                 tasks.Reserve(task_count);
                 out.Reserve(out_pairs);
                 out_len.Reserve(task_count);
@@ -695,6 +720,7 @@ struct Engine {
                                                    order.ptr, rank.ptr, task_begin.ptr, count);
                 });
             ExportStates();  // small sizes/error flags only; graphs never leave VRAM
+            dump_sizes(step / k + 2);
         }
         timing.consensus += Launch([&] {
             ConsensusKernel<<<count, 128>>>(graphs.ptr, nodes.ptr, edges.ptr, order.ptr,
@@ -798,6 +824,7 @@ int main(int argc, char** argv) {
             "vram_initial_mib %.1f\n"
             "vram_peak_mib    %.1f\n"
             "tasks %d batches %d\n"
+            "dp_cells %lld\n"
             "total     %.6f s  (excluding load and output writing)\n"
             "graph     %.1f nodes/window, %lld duplicate nodes (%.2f%%)\n",
             windows.size(), engine.host_reads.size(), opt.k,
@@ -808,7 +835,7 @@ int main(int argc, char** argv) {
             t.init, t.pack, t.align, t.fusion, t.topo, t.consensus, t.graph_stats,
             t.output_pack, t.h2d, t.h2d_bytes, t.d2h, t.d2h_bytes,
             t.scheduling, t.state_export, t.validation,
-            t.initial_vram_mib, t.peak_vram_mib, t.tasks, t.batches, run,
+            t.initial_vram_mib, t.peak_vram_mib, t.tasks, t.batches, t.dp_cells, run,
             windows.empty() ? 0.0 : static_cast<double>(graph_totals.nodes) / windows.size(),
             graph_totals.duplicates,
             graph_totals.nodes ? 100.0 * graph_totals.duplicates / graph_totals.nodes : 0.0);

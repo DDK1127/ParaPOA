@@ -1,0 +1,3 @@
+variant,kernel_s_median,total_s_median,process_wall_s_median,batches
+hybrid,0.275,2.328,3.2792484522797167,9
+resident,0.334544,0.499265,0.9134261440485716,11

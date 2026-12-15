@@ -13,6 +13,7 @@ For the controlled CPU packing/consensus regression analysis (affinity, OpenMP w
 For the paired `PROFILE_STAGES=ON/OFF` overhead check at 2,000 windows, see [bench_3090_profile_overhead.md](bench_3090_profile_overhead.md).
 
 For the GPU-resident POA architecture, correctness checks, paired Hybrid comparison, and transfer-volume measurements, see [bench_3090_gpu_resident.md](bench_3090_gpu_resident.md).
+For the GPU-resident alignment-kernel bottleneck analysis with five paired runs and Nsight raw counters, see [gpu_alignment_bottleneck_zh.md](gpu_alignment_bottleneck_zh.md).
 For the three CPU post-processing optimizations and their paired RTX 3090 benchmark, see [bench_3090_cpu_postprocess.md](bench_3090_cpu_postprocess.md).
 
 Setup: lab server, Intel Xeon w5-3423 (CPU runs are single-threaded), one RTX A6000, CUDA 12.4. Times are the median of 3 runs and exclude file loading. "DP" is the alignment time: `align` for the CPU, the kernel time for the GPU. Identity is measured against the simulated truth.
