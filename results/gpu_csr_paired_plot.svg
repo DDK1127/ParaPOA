@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="650" viewBox="0 0 1100 650">
+<rect width="1100" height="650" fill="white"/>
+<style>text{font-family:Arial,sans-serif;fill:#1d2733}.title{font-size:23px;font-weight:bold}.label{font-size:16px}.small{font-size:13px}</style>
+<text class="title" x="42" y="42">GPU-side CSR snapshot: five paired runs</text>
+<text class="label" x="42" y="74">RTX 3090 · 2000 windows · k=8 · 128 threads · identical 11 batches</text>
+<rect x="640" y="45" width="16" height="16" fill="#395a8b"/><text class="small" x="663" y="58">Linked alignment</text>
+<rect x="785" y="45" width="16" height="16" fill="#d47731"/><text class="small" x="808" y="58">CSR alignment</text>
+<rect x="917" y="45" width="16" height="16" fill="#f5bd70"/><text class="small" x="940" y="58">CSR construction</text>
+<text class="label" x="42" y="102">Alignment + CSR construction (ms)</text>
+<line x1="52" y1="302" x2="1060" y2="302" stroke="#66717f"/>
+<rect x="95" y="142.99" width="48" height="159.01" fill="#395a8b"/>
+<rect x="160" y="161.32" width="48" height="140.68" fill="#d47731"/>
+<rect x="160" y="160.09" width="48" height="1.24" fill="#f5bd70"/>
+<text class="small" x="92" y="135.99">334.8</text>
+<text class="small" x="155" y="153.09">298.8</text>
+<text class="small" x="123" y="321">Pair 1</text>
+<rect x="290" y="144.25" width="48" height="157.75" fill="#395a8b"/>
+<rect x="355" y="161.85" width="48" height="140.15" fill="#d47731"/>
+<rect x="355" y="160.62" width="48" height="1.23" fill="#f5bd70"/>
+<text class="small" x="287" y="137.25">332.1</text>
+<text class="small" x="350" y="153.62">297.6</text>
+<text class="small" x="318" y="321">Pair 2</text>
+<rect x="485" y="144.25" width="48" height="157.75" fill="#395a8b"/>
+<rect x="550" y="163.96" width="48" height="138.04" fill="#d47731"/>
+<rect x="550" y="162.73" width="48" height="1.23" fill="#f5bd70"/>
+<text class="small" x="482" y="137.25">332.1</text>
+<text class="small" x="545" y="155.73">293.2</text>
+<text class="small" x="513" y="321">Pair 3</text>
+<rect x="680" y="144.72" width="48" height="157.28" fill="#395a8b"/>
+<rect x="745" y="162.34" width="48" height="139.66" fill="#d47731"/>
+<rect x="745" y="161.08" width="48" height="1.25" fill="#f5bd70"/>
+<text class="small" x="677" y="137.72">331.1</text>
+<text class="small" x="740" y="154.08">296.7</text>
+<text class="small" x="708" y="321">Pair 4</text>
+<rect x="875" y="144.45" width="48" height="157.55" fill="#395a8b"/>
+<rect x="940" y="162.37" width="48" height="139.63" fill="#d47731"/>
+<rect x="940" y="161.12" width="48" height="1.25" fill="#f5bd70"/>
+<text class="small" x="872" y="137.45">331.7</text>
+<text class="small" x="935" y="154.12">296.6</text>
+<text class="small" x="903" y="321">Pair 5</text>
+<text class="label" x="42" y="350">Total runtime (ms)</text>
+<line x1="52" y1="550" x2="1060" y2="550" stroke="#66717f"/>
+<rect x="95" y="378.44" width="48" height="171.56" fill="#395a8b"/>
+<rect x="160" y="395.44" width="48" height="154.56" fill="#d47731"/>
+<text class="small" x="92" y="371.44">514.7</text>
+<text class="small" x="155" y="388.44">463.7</text>
+<text class="small" x="123" y="569">Pair 1</text>
+<rect x="290" y="385.19" width="48" height="164.81" fill="#395a8b"/>
+<rect x="355" y="390.80" width="48" height="159.20" fill="#d47731"/>
+<text class="small" x="287" y="378.19">494.4</text>
+<text class="small" x="350" y="383.80">477.6</text>
+<text class="small" x="318" y="569">Pair 2</text>
+<rect x="485" y="383.89" width="48" height="166.11" fill="#395a8b"/>
+<rect x="550" y="395.66" width="48" height="154.34" fill="#d47731"/>
+<text class="small" x="482" y="376.89">498.3</text>
+<text class="small" x="545" y="388.66">463.0</text>
+<text class="small" x="513" y="569">Pair 3</text>
+<rect x="680" y="383.99" width="48" height="166.01" fill="#395a8b"/>
+<rect x="745" y="396.18" width="48" height="153.82" fill="#d47731"/>
+<text class="small" x="677" y="376.99">498.0</text>
+<text class="small" x="740" y="389.18">461.4</text>
+<text class="small" x="708" y="569">Pair 4</text>
+<rect x="875" y="380.87" width="48" height="169.13" fill="#395a8b"/>
+<rect x="940" y="394.70" width="48" height="155.30" fill="#d47731"/>
+<text class="small" x="872" y="373.87">507.4</text>
+<text class="small" x="935" y="387.70">465.9</text>
+<text class="small" x="903" y="569">Pair 5</text>
+<text class="small" x="42" y="630">Bars use individual run values; CSR construction is included in the upper orange total.</text>
+</svg>

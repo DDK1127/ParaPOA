@@ -1,0 +1,24 @@
+started_utc=2026-12-06T18:22:43Z
+production_base=ea4c9bb2c2e989fb57ba507ab8a3b455db20459f
+benchmark_patch_sha256=699ad41f575d28d4daa84394cc5aac576ebcd9a31376e39f6232fb7941b83e23
+prefix0_binary_sha256=78b9a9d25ce3defaea3001455911d2d838f9c896f22b80ff03fd12b9627bba05
+prefix1_binary_sha256=7a7d79571e44be6dd19c4c9019ab0e6686f6789f05fffc3d893da72bbb9a1c18
+cpu_binary_sha256=87b61d5a706a666aa0759c8d9482593720b6a310da7f25498df34b9a9e651175
+archs=86
+dp_cap_mib=6144
+staging_cap_mib=2048
+repeats=3
+datasets=tests/data/basic tests/data/varied bench-quick/many-windows bench-quick/few-windows bench/many-windows bench/few-windows bench/varied-reads
+k_levels=1 2 4 8
+ordering=rotate and reverse all k/variant configurations within each dataset and repeat
+Linux DESKTOP-AVHA1VN 6.6.87.2-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Thu Jun  5 18:30:46 UTC 2025 x86_64 x86_64 x86_64 GNU/Linux
+cpu_model=13th Gen Intel(R) Core(TM) i5-13400F
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "13.3.73")
+set(CMAKE_CXX_COMPILER_ID "GNU")
+set(CMAKE_CXX_COMPILER_VERSION "13.3.0")
+name, driver_version, memory.total [MiB], memory.free [MiB], temperature.gpu, clocks.current.sm [MHz]
+NVIDIA GeForce RTX 3060, 610.88, 12288 MiB, 11269 MiB, 41, 210 MHz
+finished_utc=2026-12-06T19:13:42Z
+name, memory.free [MiB], temperature.gpu, clocks.current.sm [MHz]
+NVIDIA GeForce RTX 3060, 11259 MiB, 63, 1942 MHz

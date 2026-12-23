@@ -1,0 +1,7 @@
+windows,k,launch_index_1based,grid_blocks,block_threads,waves_per_sm,theoretical_occupancy_pct,achieved_occupancy_pct,sm_throughput_pct,dram_throughput_pct,ncu_duration_ms,profile
+100,1,15,100.0,128.0,0.12,83.33,9.95,7.71,0.88,23.3,data/profiles/parapoa_ncu_w100_k1_mid.ncu-rep
+100,8,2,800.0,128.0,0.98,83.33,76.61,48.97,7.26,25.39,data/profiles/parapoa_ncu_w100_k8_mid.ncu-rep
+500,1,15,500.0,128.0,0.61,83.33,47.2,36.36,4.42,24.67,data/profiles/parapoa_ncu_w500_k1_mid.ncu-rep
+500,8,2,4000.0,128.0,4.88,83.33,79.41,52.72,7.86,117.53,data/profiles/parapoa_ncu_w500_k8_mid.ncu-rep
+2000,1,15,2000.0,128.0,2.44,83.33,71.92,47.09,7.09,76.97,data/profiles/parapoa_ncu_w2000_k1_mid.ncu-rep
+2000,8,5,7500.0,128.0,9.15,83.33,80.26,52.58,8.59,283.17,data/profiles/parapoa_ncu_w2000_k8_launch5.ncu-rep

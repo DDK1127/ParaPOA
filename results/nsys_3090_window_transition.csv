@@ -1,0 +1,7 @@
+windows,k,launches,grid_blocks,block_threads,gpu_kernel_s,inter_kernel_gap_s,gpu_memcpy_s,profile
+100,1,30,100,128,0.526649,0.347067,0.005932,data/profiles/parapoa_w100_k1.nsys-rep
+100,8,4,800,128,0.090713,0.105783,0.003375,data/profiles/parapoa_w100_k8.nsys-rep
+500,1,30,500,128,0.615725,1.888113,0.034295,data/profiles/parapoa_w500_k1.nsys-rep
+500,8,4,4000,128,0.385403,0.610636,0.029125,data/profiles/parapoa_w500_k8.nsys-rep
+2000,1,30,2000,128,1.885606,7.696430,0.163380,data/profiles/parapoa_w2000_k1.nsys-rep
+2000,8,9,"15027;973;9563;6437;7517;7515;968;6390;5610",128,1.479176,2.949492,0.163141,data/profiles/parapoa_w2000_k8.nsys-rep

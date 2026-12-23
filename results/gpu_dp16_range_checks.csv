@@ -1,0 +1,3 @@
+match_score,result,fallback_rounds,output_sha256,exit_code,message
+100,int32 fallback,4,fe0ac1350cd8ff53c20b32fea0f104f67d031381330e4a7badcf7724337310cf,,
+1000000,rejected,,,1,scoring exceeds safe int32 DP range

@@ -1,0 +1,5 @@
+windows,k,variant,launch_index_1based,grid_blocks,registers_per_thread,achieved_occupancy_pct,no_eligible_scheduler_pct,eligible_warps_per_scheduler,warp_cycles_per_issued_instruction,barrier_cycles_per_issued_instruction,barrier_share_pct,long_scoreboard_cycles_per_issued_instruction,avg_active_threads_per_warp,dram_throughput_pct,ncu_duration_ms,profile
+500,8,baseline,2,4000,46,79.04,79.22,0.23,45.80,31.46,68.69,10.50,9.99,7.82,117.81,data/profiles/parapoa_ncu_w500_k8_stalls.ncu-rep
+500,8,scan,2,4000,48,71.01,38.21,1.52,13.96,2.41,17.26,3.08,30.40,37.03,21.50,data/profiles/parapoa_ncu_scan_w500_k8_stalls.ncu-rep
+2000,8,baseline,5,7500,46,80.26,79.17,0.23,46.28,31.60,68.28,10.85,10.33,8.59,283.17,data/profiles/parapoa_ncu_w2000_k8_launch5.ncu-rep
+2000,8,scan,5,7500,48,74.06,37.31,1.53,14.27,2.42,16.96,3.49,30.59,39.52,50.99,data/profiles/parapoa_ncu_scan_w2000_k8_stalls.ncu-rep

@@ -1,0 +1,3 @@
+Total (MB),Count,Avg (MB),Med (MB),Min (MB),Max (MB),StdDev (MB),Operation
+31.599,7,4.514,0.008,0.008,30.999,11.680,[CUDA memcpy HtoD]
+1.090,9,0.121,0.016,0.000,1.002,0.330,[CUDA memcpy DtoH]
