@@ -55,9 +55,9 @@ ctest --test-dir build --output-on-failure
 ./build/bin/gpu_check
 ```
 
-The CUDA build should list six tests, including `gpu_align`, `golden_gpu`
+The CUDA build should list seven tests with OpenMP, including `gpu_align`, `golden_gpu`
 and `golden_gpu_resident`. If CMake reports `No CUDA compiler found`, it builds CPU tools
-and three tests. Standard `/usr/local/cuda/bin/nvcc` installations are found
+and four tests. Standard `/usr/local/cuda/bin/nvcc` installations are found
 automatically; for another installation, set `CUDACXX` before configuring or
 pass `-DCMAKE_CUDA_COMPILER=/path/to/nvcc`. Use `-DPARAPOA_CUDA=OFF` for an
 explicit CPU-only build. GPU execution requires a compatible NVIDIA driver;
@@ -78,6 +78,9 @@ python3 tools/simulate.py -o data/small --windows 100 --reads 30
 # standard POA (k = 1)
 ./build/bin/poa_seq -o data/small.k1.fa data/small.windows.txt
 ./build/bin/poa_eval data/small.k1.fa data/small.truth.fa
+
+# the same on 24 CPU threads (one window per thread; needs OpenMP, same output)
+./build/bin/poa_seq -t 24 -o data/small.k1.t24.fa data/small.windows.txt
 
 # snapshot-parallel POA: align 4 reads against the same graph, then fuse
 ./build/bin/poa_seq -k 4 -o data/small.k4.fa data/small.windows.txt
@@ -185,12 +188,15 @@ Core:
 - [x] Snapshot-parallel POA on the GPU (k = 2)
 - [x] Graph consistency and accuracy: DAG checks, duplicate node counts, consensus accuracy
 - [x] Benchmark and analysis: CPU sequential vs. GPU k = 1, 2, 4, 8 (see [results](results/README.md))
-- [ ] Realistic datasets (Badread on a bacterial genome)
+- [x] Realistic datasets (Badread on a bacterial genome; see [accuracy](results/badread/README.md))
+- [x] Final comparison of all variants on one machine (see [final results](results/final/README.md))
+- [ ] Real ONT reads
+- [ ] Comparison with spoa, abPOA and cudapoa
 
 Optional, in order of priority:
 
 - [x] Snapshot k = 4, 8
-- [ ] OpenMP CPU baseline
+- [x] OpenMP CPU baseline (`poa_seq -t N`, one window per thread)
 - [x] GPU alignment work queue (persistent warp workers, largest-first jobs and reusable DP slots)
 - [x] Parallel prefix scan for the row dependency in the DP (warp shuffles; see [measurements](results/README.md#warp-prefix-scan-on-rtx-3060wsl))
 - [x] 16-bit DP scores (packed storage, int32 arithmetic and automatic overflow fallback)

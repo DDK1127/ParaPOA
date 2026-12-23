@@ -1,5 +1,7 @@
 # Results
 
+**Final comparison of all variants on one machine: [final/README.md](final/README.md).** Accuracy with sequence-dependent errors: [badread/README.md](badread/README.md).
+
 Raw numbers: [bench.csv](bench.csv), produced by `python3 tools/bench.py --device 0`.
 
 For the concise Traditional Chinese final report of the RTX 3090 experiments and the direct original-versus-final comparison, see [report_3090_zh.md](report_3090_zh.md). The six paired runs are in [bench_3090_final_ab_runs.csv](bench_3090_final_ab_runs.csv), with a [figure](bench_3090_final_ab.png).
