@@ -16,6 +16,7 @@ struct Options {
     Scoring sc;
     int k = 1;             // snapshot group size
     bool check = false;    // validate every graph and fused path
+    int threads = 1;       // CPU threads, one window per thread (poa_seq only)
     int device = 0;        // GPU to use (poa_gpu only)
     int score_bits = 0;    // GPU DP storage: 0 = auto (safe int16), 32 = int32
     std::string scheduler = "auto";
@@ -24,7 +25,7 @@ struct Options {
 };
 
 // Parses: [-k K] [-m M] [-x X] [-g G] [-o out.fa] [--check] [-d GPU] windows.txt
-// GPU mode also accepts -d GPU, --score-bits auto|32,
+// CPU mode also accepts -t THREADS. GPU mode also accepts -d GPU, --score-bits auto|32,
 // --scheduler auto|static|queue and --queue-workers N.
 // Exits with a usage message on bad input.
 Options ParseOptions(int argc, char** argv, const char* prog, bool gpu);
@@ -37,6 +38,7 @@ void CheckGraph(const Graph& g, int window);
 struct GraphStats {
     int64_t windows = 0, nodes = 0, duplicates = 0;
     void Add(const Graph& g);
+    void Merge(const GraphStats& other);
     void Print() const;  // to stderr
 };
 

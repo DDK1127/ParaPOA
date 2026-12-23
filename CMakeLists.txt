@@ -61,6 +61,13 @@ target_include_directories(poa_core PUBLIC src)
 
 add_executable(poa_seq src/poa_seq.cpp)
 target_link_libraries(poa_seq PRIVATE poa_core)
+# poa_seq -t N needs OpenMP; without it the program still builds for -t 1.
+find_package(OpenMP COMPONENTS CXX)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(poa_seq PRIVATE OpenMP::OpenMP_CXX)
+elseif(NOT MSVC)
+  target_compile_options(poa_seq PRIVATE -Wno-unknown-pragmas)
+endif()
 
 add_executable(poa_eval src/poa_eval.cpp)
 target_link_libraries(poa_eval PRIVATE poa_core)
@@ -182,6 +189,12 @@ if(Python3_FOUND)
   add_test(NAME golden_cpu
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/golden.py
                    --poa $<TARGET_FILE:poa_seq> --workdir ${CMAKE_BINARY_DIR}/golden_cpu)
+  if(OpenMP_CXX_FOUND)
+    add_test(NAME golden_cpu_threads
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/golden.py
+                     --poa $<TARGET_FILE:poa_seq> --workdir ${CMAKE_BINARY_DIR}/golden_cpu_threads
+                     -- -t 4)
+  endif()
   if(TARGET poa_gpu)
     add_test(NAME golden_gpu
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/golden.py

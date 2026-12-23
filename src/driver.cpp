@@ -18,12 +18,12 @@ namespace {
                  "  -o FILE   output FASTA (default stdout)\n"
                  "  --check   validate every fused path and graph (slow)\n%s",
                  prog, gpu ? " [-d GPU] [--score-bits auto|32] [--scheduler auto|static|queue]"
-                             " [--queue-workers N]" : "",
+                             " [--queue-workers N]" : " [-t THREADS]",
                  gpu ? "  -d GPU    device index (default 0)\n"
                        "  --score-bits auto|32  DP storage; auto uses safe int16, else int32\n"
                        "  --scheduler auto|static|queue  alignment task scheduler (default auto)\n"
                        "  --queue-workers N  cap persistent workers (default CUDA occupancy)\n"
-                     : "");
+                     : "  -t N      CPU threads, one window per thread (default 1)\n");
     std::exit(2);
 }
 
@@ -43,7 +43,12 @@ Options ParseOptions(int argc, char** argv, const char* prog, bool gpu) {
         else if (!std::strcmp(a, "-g")) o.sc.gap = std::atoi(value());
         else if (!std::strcmp(a, "-o")) o.out_path = value();
         else if (!std::strcmp(a, "--check")) o.check = true;
-        else if (gpu && !std::strcmp(a, "-d")) o.device = std::atoi(value());
+        else if (!gpu && !std::strcmp(a, "-t")) {
+            char* end = nullptr;
+            const long long count = std::strtoll(value(), &end, 10);
+            if (*end || count <= 0 || count > INT_MAX) Usage(prog, gpu);
+            o.threads = static_cast<int>(count);
+        } else if (gpu && !std::strcmp(a, "-d")) o.device = std::atoi(value());
         else if (gpu && !std::strcmp(a, "--score-bits")) {
             const char* bits = value();
             if (!std::strcmp(bits, "auto")) o.score_bits = 0;
@@ -79,6 +84,12 @@ void GraphStats::Add(const Graph& g) {
     ++windows;
     nodes += g.size();
     duplicates += g.CountDuplicateNodes();
+}
+
+void GraphStats::Merge(const GraphStats& other) {
+    windows += other.windows;
+    nodes += other.nodes;
+    duplicates += other.duplicates;
 }
 
 void GraphStats::Print() const {

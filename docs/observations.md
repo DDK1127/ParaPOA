@@ -141,6 +141,6 @@ python3 tools/shuffle_reads.py data/order.windows.txt data/order.shuf1.windows.t
 
 ## 6. 限制與待做的實驗
 
-- 模擬資料的錯誤是均勻分布的。真實資料的錯誤集中在重複字母區，插入位置不同造成的重複會更多，snapshot 的準確度代價可能比現在看到的大。需要用 Badread 驗證。
+- 上面的模擬資料錯誤是均勻分布的，而真實資料的錯誤偏向重複字母區。已用 Badread（E. coli 序列）和加重重複字母錯誤的模擬資料驗證：snapshot 的代價沒有因此明顯變大，k=2、4 最多多 0.7 個錯誤 / 10 kb，k=8 在 30 條 read 時最多多 2.6 個錯誤 / 10 kb。k 接近 read 數時準確度才會大幅下降。詳見 [results/badread](../results/badread/README.md)。這些仍是模擬的 read，還沒有用真實定序資料驗證。
 - 「window 少、read 多」的實際應用情境和覆蓋度，要找文獻支持。
-- 每個 window 有 200 條 read 時，identity（99.6%）反而比 30 條 read（99.8%）低。照理說 read 越多應該越準，原因還沒查清楚，可能跟 consensus 在大圖上的行為有關。
+- 每個 window 有 200 條 read 時，identity（99.6%）反而比 30 條 read（99.8%）低。原因是 window 兩端多出來的字母：consensus 取總權重最高的路徑，會把兩端只有少數 read 支持的插入也算進去，read 越多越容易出現。不看兩端各 20 個字母時，兩者都在 99.9% 以上。修剪兩端低覆蓋的部分應可避免（未實作）。
