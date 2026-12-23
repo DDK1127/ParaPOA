@@ -189,7 +189,9 @@ Core:
 - [x] Graph consistency and accuracy: DAG checks, duplicate node counts, consensus accuracy
 - [x] Benchmark and analysis: CPU sequential vs. GPU k = 1, 2, 4, 8 (see [results](results/README.md))
 - [x] Realistic datasets (Badread on a bacterial genome; see [accuracy](results/badread/README.md))
+- [x] Final comparison of all variants on one machine (see [final results](results/final/README.md))
 - [ ] Real ONT reads
+- [ ] Comparison with spoa, abPOA and cudapoa
 
 Optional, in order of priority:
 
