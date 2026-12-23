@@ -29,6 +29,8 @@ struct Task {
 
 struct AlignerStats {
     double pack = 0, h2d = 0, kernel = 0, d2h = 0, unpack = 0;  // seconds
+    double batch_sizing = 0, graph_pack = 0, read_pack = 0, task_desc = 0;
+    double gpu_used_initial_mib = 0, gpu_used_peak_mib = 0;
     int64_t cells = 0, tasks = 0, batches = 0;
 };
 

@@ -1,0 +1,5 @@
+windows,k,variant,launches,grid_blocks,gpu_kernel_s,inter_kernel_gap_s,gpu_memcpy_s,profile
+500,8,baseline,4,4000;4000;4000;3000,0.387325,0.536635,0.016739,data/profiles/parapoa_ab_w500_k8_baseline.nsys-rep
+500,8,scan,4,4000;4000;4000;3000,0.069236,0.537498,0.016239,data/profiles/parapoa_ab_w500_k8_scan.nsys-rep
+2000,8,baseline,9,15027;973;9563;6437;7517;7515;968;6390;5610,1.504978,2.712695,0.094930,data/profiles/parapoa_ab_w2000_k8_baseline.nsys-rep
+2000,8,scan,9,15027;973;9563;6437;7517;7515;968;6390;5610,0.276148,2.640975,0.075526,data/profiles/parapoa_ab_w2000_k8_scan.nsys-rep

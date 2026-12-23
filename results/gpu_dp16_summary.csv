@@ -1,0 +1,7 @@
+regime,bits,alignment_s_median,total_s_median,peak_vram_mib_median,batch_count_median,dp_cells,alignment_speedup_median,total_speedup_median
+cells,32,0.29041,0.463754,13809.8,11,25436188654,,
+cells,16,0.283377,0.452245,8659.8,11,25436188654,,
+cells,paired,,,,,,1.0280473083717128,1.0254485953410208
+bytes,32,0.293758,0.464897,13809.8,11,25436188654,,
+bytes,16,0.281413,0.447545,13861.8,7,25436188654,,
+bytes,paired,,,,,,1.0424935411520884,1.0410424944800092

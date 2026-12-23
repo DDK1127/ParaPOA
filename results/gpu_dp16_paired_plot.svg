@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="650" viewBox="0 0 1060 650">
+<rect width="1060" height="650" fill="white"/>
+<style>text{font-family:Arial,sans-serif;fill:#23313f}.title{font-size:22px;font-weight:bold}.label{font-size:15px}.small{font-size:12px}</style>
+<text x="40" y="42" class="title">Resident DP storage: paired RTX 3090 benchmark</text>
+<text x="40" y="70" class="label">2000 windows · k=8 · 128 threads · five interleaved pairs</text>
+<text x="40" y="125" class="label">Fixed DP cells / identical 11 batches</text>
+<rect x="280" y="161" width="203.3" height="22" fill="#376b9c"/>
+<text x="493.3" y="178" class="small">290.4 ms</text>
+<text x="40" y="178" class="small">alignment · int32</text>
+<rect x="280" y="191" width="198.4" height="22" fill="#e68a30"/>
+<text x="488.4" y="208" class="small">283.4 ms</text>
+<text x="40" y="208" class="small">alignment · int16</text>
+<rect x="280" y="241" width="324.6" height="22" fill="#376b9c"/>
+<text x="614.6" y="258" class="small">463.8 ms</text>
+<text x="40" y="258" class="small">total · int32</text>
+<rect x="280" y="271" width="316.6" height="22" fill="#e68a30"/>
+<text x="606.6" y="288" class="small">452.2 ms</text>
+<text x="40" y="288" class="small">total · int16</text>
+<text x="40" y="330" class="small">Peak VRAM: int32 13.49 GiB; int16 8.46 GiB</text>
+<text x="40" y="365" class="label">Fixed DP bytes / 11 vs 7 batches</text>
+<rect x="280" y="401" width="205.6" height="22" fill="#376b9c"/>
+<text x="495.6" y="418" class="small">293.8 ms</text>
+<text x="40" y="418" class="small">alignment · int32</text>
+<rect x="280" y="431" width="197.0" height="22" fill="#e68a30"/>
+<text x="487.0" y="448" class="small">281.4 ms</text>
+<text x="40" y="448" class="small">alignment · int16</text>
+<rect x="280" y="481" width="325.4" height="22" fill="#376b9c"/>
+<text x="615.4" y="498" class="small">464.9 ms</text>
+<text x="40" y="498" class="small">total · int32</text>
+<rect x="280" y="511" width="313.3" height="22" fill="#e68a30"/>
+<text x="603.3" y="528" class="small">447.5 ms</text>
+<text x="40" y="528" class="small">total · int16</text>
+<text x="40" y="570" class="small">Peak VRAM: int32 13.49 GiB; int16 13.54 GiB</text>
+</svg>

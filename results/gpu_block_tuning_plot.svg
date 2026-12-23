@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="720" viewBox="0 0 1100 720">
+<rect width="1100" height="720" fill="white"/>
+<style>text{font-family:Arial,sans-serif;fill:#253341}.title{font-size:23px;font-weight:bold}.label{font-size:17px}.small{font-size:13px}</style>
+<text class="title" x="42" y="43">GPU CSR alignment: block size tuning</text>
+<text class="label" x="42" y="74">RTX 3090 · 2000 windows · k=8 · 11 identical batches · five paired runs per candidate</text>
+<text class="label" x="42" y="118">Alignment time (ms)</text>
+<line x1="55" y1="330" x2="1045" y2="330" stroke="#596979"/>
+<rect x="106" y="156.16" width="90" height="173.84" fill="#7d9fc5"/>
+<line x1="151" y1="155.47" x2="151" y2="156.48" stroke="#253341" stroke-width="2"/>
+<line x1="141" y1="155.47" x2="161" y2="155.47" stroke="#253341" stroke-width="2"/>
+<line x1="141" y1="156.48" x2="161" y2="156.48" stroke="#253341" stroke-width="2"/>
+<text class="small" x="126" y="147.16">534.9</text>
+<text class="label" x="132" y="355">32</text>
+<rect x="297" y="205.04" width="90" height="124.96" fill="#4c80b7"/>
+<line x1="342" y1="204.88" x2="342" y2="205.28" stroke="#253341" stroke-width="2"/>
+<line x1="332" y1="204.88" x2="352" y2="204.88" stroke="#253341" stroke-width="2"/>
+<line x1="332" y1="205.28" x2="352" y2="205.28" stroke="#253341" stroke-width="2"/>
+<text class="small" x="317" y="196.04">384.5</text>
+<text class="label" x="323" y="355">64</text>
+<rect x="488" y="234.31" width="90" height="95.69" fill="#e48b37"/>
+<line x1="533" y1="233.06" x2="533" y2="236.06" stroke="#253341" stroke-width="2"/>
+<line x1="523" y1="233.06" x2="543" y2="233.06" stroke="#253341" stroke-width="2"/>
+<line x1="523" y1="236.06" x2="543" y2="236.06" stroke="#253341" stroke-width="2"/>
+<text class="small" x="508" y="225.31">294.4</text>
+<text class="label" x="514" y="355">128</text>
+<rect x="679" y="220.08" width="90" height="109.92" fill="#4c80b7"/>
+<line x1="724" y1="219.96" x2="724" y2="220.52" stroke="#253341" stroke-width="2"/>
+<line x1="714" y1="219.96" x2="734" y2="219.96" stroke="#253341" stroke-width="2"/>
+<line x1="714" y1="220.52" x2="734" y2="220.52" stroke="#253341" stroke-width="2"/>
+<text class="small" x="699" y="211.08">338.2</text>
+<text class="label" x="705" y="355">256</text>
+<rect x="870" y="160.60" width="90" height="169.40" fill="#7d9fc5"/>
+<line x1="915" y1="159.97" x2="915" y2="161.19" stroke="#253341" stroke-width="2"/>
+<line x1="905" y1="159.97" x2="925" y2="159.97" stroke="#253341" stroke-width="2"/>
+<line x1="905" y1="161.19" x2="925" y2="161.19" stroke="#253341" stroke-width="2"/>
+<text class="small" x="890" y="151.60">521.2</text>
+<text class="label" x="896" y="355">512</text>
+<text class="label" x="42" y="388">Total runtime (ms)</text>
+<line x1="55" y1="600" x2="1045" y2="600" stroke="#596979"/>
+<rect x="106" y="429.62" width="90" height="170.38" fill="#7d9fc5"/>
+<line x1="151" y1="427.75" x2="151" y2="431.51" stroke="#253341" stroke-width="2"/>
+<line x1="141" y1="427.75" x2="161" y2="427.75" stroke="#253341" stroke-width="2"/>
+<line x1="141" y1="431.51" x2="161" y2="431.51" stroke="#253341" stroke-width="2"/>
+<text class="small" x="126" y="420.62">699.0</text>
+<text class="label" x="132" y="625">32</text>
+<rect x="297" y="464.39" width="90" height="135.61" fill="#4c80b7"/>
+<line x1="342" y1="462.78" x2="342" y2="465.63" stroke="#253341" stroke-width="2"/>
+<line x1="332" y1="462.78" x2="352" y2="462.78" stroke="#253341" stroke-width="2"/>
+<line x1="332" y1="465.63" x2="352" y2="465.63" stroke="#253341" stroke-width="2"/>
+<text class="small" x="317" y="455.39">556.3</text>
+<text class="label" x="323" y="625">64</text>
+<rect x="488" y="486.90" width="90" height="113.10" fill="#e48b37"/>
+<line x1="533" y1="484.56" x2="533" y2="489.11" stroke="#253341" stroke-width="2"/>
+<line x1="523" y1="484.56" x2="543" y2="484.56" stroke="#253341" stroke-width="2"/>
+<line x1="523" y1="489.11" x2="543" y2="489.11" stroke="#253341" stroke-width="2"/>
+<text class="small" x="508" y="477.90">464.0</text>
+<text class="label" x="514" y="625">128</text>
+<rect x="679" y="476.35" width="90" height="123.65" fill="#4c80b7"/>
+<line x1="724" y1="474.26" x2="724" y2="477.21" stroke="#253341" stroke-width="2"/>
+<line x1="714" y1="474.26" x2="734" y2="474.26" stroke="#253341" stroke-width="2"/>
+<line x1="714" y1="477.21" x2="734" y2="477.21" stroke="#253341" stroke-width="2"/>
+<text class="small" x="699" y="467.35">507.3</text>
+<text class="label" x="705" y="625">256</text>
+<rect x="870" y="432.97" width="90" height="167.03" fill="#7d9fc5"/>
+<line x1="915" y1="429.75" x2="915" y2="434.09" stroke="#253341" stroke-width="2"/>
+<line x1="905" y1="429.75" x2="925" y2="429.75" stroke="#253341" stroke-width="2"/>
+<line x1="905" y1="434.09" x2="925" y2="434.09" stroke="#253341" stroke-width="2"/>
+<text class="small" x="890" y="423.97">685.2</text>
+<text class="label" x="896" y="625">512</text>
+<text class="small" x="42" y="695">Bars: median; whiskers: min–max. The 128-thread bar pools the four matched baseline groups (20 runs).</text>
+</svg>

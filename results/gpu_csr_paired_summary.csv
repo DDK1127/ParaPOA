@@ -1,0 +1,4 @@
+variant,csr_s_median,kernel_s_median,total_s_median,peak_vram_mib_median,batch_count,dp_cells,kernel_saved_s_median,net_total_saved_s_median,net_alignment_saved_s_median
+linked,0.0,0.332107,0.498326,13271.8,11,25436188654,,,
+csr,0.002601,0.294031,0.463678,13809.8,11,25436188654,,,
+paired,,,,,,,0.037726999999999955,0.03657100000000002,0.035090999999999956
