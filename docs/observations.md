@@ -4,6 +4,12 @@
 
 除非另外註明，數據都來自模擬資料（`tools/simulate.py`，500 bp window，read 錯誤率約 10%），在 lab server 的 RTX A6000 上量測。
 
+下列 A6000 數據使用優化前、由單一 thread 處理 row 左向依賴的 GPU 版本。現行程式已改為 warp prefix scan；RTX 3060／WSL 的前後比較見 [results](../results/README.md#warp-prefix-scan-on-rtx-3060wsl)，兩種 GPU 的數據應分開解讀。
+
+GPU 也支援 packed 16-bit DP scores：在可保證分數範圍安全時，每次存取兩個 16-bit 分數；DP 運算仍使用 32-bit。長 read 或大 scoring 參數超出保守範圍時自動使用 32-bit。配置量與完整矩陣比較見 [16-bit 結果](../results/README.md#packed-16-bit-dp-scores)。
+
+現行 GPU alignment work queue 使用四個 warp workers 共用一個 persistent block，各 worker 透過 atomic counter 取任務並重用自己的 DP 工作區。CPU fusion 與 snapshot 分組順序維持原樣。RTX 3060 的量測顯示部分大型任務集有總時間收益；另一些情境只改善 kernel 或記憶體，詳細數據見 [queue 結果](../results/README.md#gpu-alignment-work-queue)。
+
 ## 1. DP 是瓶頸
 
 CPU 版本的時間分布（2,000 個 window × 30 條 read）：

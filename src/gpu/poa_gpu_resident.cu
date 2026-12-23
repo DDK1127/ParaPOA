@@ -982,6 +982,11 @@ struct Engine {
 
 int main(int argc, char** argv) {
     const poa::Options opt = poa::ParseOptions(argc, argv, "poa_gpu_resident", true);
+    if (opt.score_bits != 0 || opt.scheduler != "auto" || opt.queue_workers != 0) {
+        std::fprintf(stderr, "poa_gpu_resident: --score-bits, --scheduler and --queue-workers "
+                             "are only supported by poa_gpu\n");
+        return 2;
+    }
     try {
         int count = 0;
         if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) {

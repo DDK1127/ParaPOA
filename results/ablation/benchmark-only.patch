@@ -1,0 +1,128 @@
+diff --git a/src/gpu/gpu_align.cu b/src/gpu/gpu_align.cu
+--- a/src/gpu/gpu_align.cu
++++ b/src/gpu/gpu_align.cu
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <climits>
++#include <cstdio>
+ #include <numeric>
+ #include <unordered_map>
+ 
+@@ -12,6 +13,19 @@
+ 
+ namespace {
+ 
++// Benchmark-only controls. The production checkout is never patched.
++#ifndef PARAPOA_ABLATION_PREFIX_SCAN
++#error "Set PARAPOA_ABLATION_PREFIX_SCAN to 0 or 1 for this benchmark copy."
++#endif
++#ifndef PARAPOA_ABLATION_DP_MIB
++#define PARAPOA_ABLATION_DP_MIB 6144
++#endif
++#ifndef PARAPOA_ABLATION_STAGING_MIB
++#define PARAPOA_ABLATION_STAGING_MIB 2048
++#endif
++static_assert(PARAPOA_ABLATION_PREFIX_SCAN == 0 || PARAPOA_ABLATION_PREFIX_SCAN == 1);
++static_assert(PARAPOA_ABLATION_DP_MIB > 0 && PARAPOA_ABLATION_STAGING_MIB > 0);
++constexpr bool kAblationScan = PARAPOA_ABLATION_PREFIX_SCAN != 0;
+ constexpr int kNegInf = INT_MIN / 2;
+ // One full warp owns an alignment. Warp shuffles resolve the left-move
+ // dependency without block-wide barriers or a serial pass over the row.
+@@ -125,24 +139,27 @@
+                         if (j + 1 < cols) z = max(z, max(pz + gap, pa + sz));
+                     }
+                 }
+-                z = max(z, a + gap);
++                if constexpr (kAblationScan) {
++                    z = max(z, a + gap);
+ #pragma unroll
+-                for (int offset = 1; offset < kThreads; offset *= 2) {
+-                    const int left = __shfl_up_sync(0xffffffffu, z, offset);
+-                    if (lane >= offset) z = max(z, left + 2 * offset * gap);
+-                }
+-                const int before = __shfl_up_sync(0xffffffffu, z, 1);
+-                if (lane > 0) a = max(a, before + gap);
+-                if (first > 0) {
+-                    a = max(a, carry + (2 * lane + 1) * gap);
+-                    z = max(z, carry + (2 * lane + 2) * gap);
++                    for (int offset = 1; offset < kThreads; offset *= 2) {
++                        const int left = __shfl_up_sync(0xffffffffu, z, offset);
++                        if (lane >= offset) z = max(z, left + 2 * offset * gap);
++                    }
++                    const int before = __shfl_up_sync(0xffffffffu, z, 1);
++                    if (lane > 0) a = max(a, before + gap);
++                    if (first > 0) {
++                        a = max(a, carry + (2 * lane + 1) * gap);
++                        z = max(z, carry + (2 * lane + 2) * gap);
++                    }
+                 }
+                 if (j < cols) {
+                     const unsigned low = static_cast<uint16_t>(a);
+                     const unsigned high = j + 1 < cols ? static_cast<uint16_t>(z) : 0;
+                     reinterpret_cast<unsigned*>(cur)[j / 2] = low | (high << 16);
+                 }
+-                carry = __shfl_sync(0xffffffffu, z, kThreads - 1);
++                if constexpr (kAblationScan)
++                    carry = __shfl_sync(0xffffffffu, z, kThreads - 1);
+             }
+         } else {
+             int carry = kNegInf;
+@@ -158,14 +175,29 @@
+                         v = max(v, c);
+                     }
+                 }
++                if constexpr (kAblationScan) {
+ #pragma unroll
+-                for (int offset = 1; offset < kThreads; offset *= 2) {
+-                    const int left = __shfl_up_sync(0xffffffffu, v, offset);
+-                    if (lane >= offset) v = max(v, left + offset * gap);
++                    for (int offset = 1; offset < kThreads; offset *= 2) {
++                        const int left = __shfl_up_sync(0xffffffffu, v, offset);
++                        if (lane >= offset) v = max(v, left + offset * gap);
++                    }
++                    if (first > 0) v = max(v, carry + (lane + 1) * gap);
+                 }
+-                if (first > 0) v = max(v, carry + (lane + 1) * gap);
+                 if (j < cols) cur[j] = static_cast<Score>(v);
+-                carry = __shfl_sync(0xffffffffu, v, kThreads - 1);
++                if constexpr (kAblationScan)
++                    carry = __shfl_sync(0xffffffffu, v, kThreads - 1);
++            }
++        }
++        if constexpr (!kAblationScan) {
++            // Finish independent predecessor candidates before the serial pass.
++            // Every candidate is a valid DP path covered by FitsInt16's bound.
++            __syncwarp();
++            if (lane == 0) {
++                int left = cur[0];
++                for (int j = 1; j < cols; ++j) {
++                    left = max(static_cast<int>(cur[j]), left + gap);
++                    cur[j] = static_cast<Score>(left);
++                }
+             }
+         }
+         // Predecessors of the next graph node can include any earlier row.
+@@ -329,6 +361,9 @@
+     CUDA_CHECK(cudaGetDeviceProperties(&impl_->prop, device));
+     impl_->sc = sc;
+     impl_->options = options;
++    // Outside the driver's timed region; the runner checks the compiled mode.
++    std::fprintf(stderr, "ablation %d %zu %zu\n", kAblationScan ? 1 : 0,
++                 size_t{PARAPOA_ABLATION_DP_MIB}, size_t{PARAPOA_ABLATION_STAGING_MIB});
+     if (options.queue_workers < 0) throw std::invalid_argument("queue_workers must be nonnegative");
+     int blocks16 = 0, blocks32 = 0;
+     CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+@@ -343,8 +378,10 @@
+     // GPUs with little memory and leaves room for other users.
+     size_t free_mem = 0, total_mem = 0;
+     CUDA_CHECK(cudaMemGetInfo(&free_mem, &total_mem));
+-    impl_->h_budget_bytes = free_mem / 10 * 6;
+-    impl_->staging_budget_bytes = free_mem / 4;
++    impl_->h_budget_bytes = std::min(free_mem / 10 * 6,
++                                    size_t{PARAPOA_ABLATION_DP_MIB} * 1024 * 1024);
++    impl_->staging_budget_bytes = std::min(free_mem / 4,
++                                          size_t{PARAPOA_ABLATION_STAGING_MIB} * 1024 * 1024);
+     if (options.max_staging_bytes)
+         impl_->staging_budget_bytes = std::min(impl_->staging_budget_bytes, options.max_staging_bytes);
+     if (options.max_dp_bytes)

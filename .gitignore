@@ -15,6 +15,7 @@ build_gpu_resident/
 build_gpu_csr*/
 build_gpu_align_*/
 build_gpu_dp16/
+/build-*/
 bin/
 
 # generated datasets
