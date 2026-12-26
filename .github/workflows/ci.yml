@@ -2,9 +2,17 @@
 # (GitHub's runners have no NVIDIA GPU, so the GPU code is tested on the lab server.)
 name: CI
 
+# Branches are tested through their pull request, so each commit runs only once
+# and does not wait twice for a macOS runner.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -14,8 +22,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.x"
       - name: Configure
