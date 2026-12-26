@@ -94,6 +94,15 @@ for d in (*SHORT.values(), *REAL.values()):
     put(f"vsspoa:{d}", x(fastest / total[d, "resident", 8]))
     put(f"spoavscpu:{d}", x(best[d] / fastest))
 
+for d in SHORT.values():
+    for n in (12, 24):
+        put(f"spoascale:{d}:{n}", x(spoa[d, "spoa-1t"] / spoa[d, f"spoa-{n}t"]))
+    put(f"spoaeff:{d}", f"{100 * spoa[d, 'spoa-1t'] / spoa[d, 'spoa-12t'] / 12:.0f}")
+NAMES = {"many": "many", "few": "few", "varied": "varied", "rmany": "real-many", "rfew": "real-few"}
+for k in (1, 8):
+    put(f"spoaplot:{k}", " ".join(
+        f"({n},{min(t for (e, v), t in spoa.items() if e == d and v.startswith('spoa')) / total[d, 'resident', k]:.3f})"
+        for d, n in NAMES.items()))
 for name, group in (("sim", SHORT.values()), ("all", (*SHORT.values(), *REAL.values()))):
     for key, base in (("spoa", None), ("cpu", best)):
         r = [(base[d] if base else min(t for (n, v), t in spoa.items() if n == d and v.startswith("spoa")))
