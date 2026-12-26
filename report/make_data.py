@@ -103,5 +103,15 @@ r = [best[d] / min(t for (n, v), t in spoa.items() if n == d and v.startswith("s
      for d in (*SHORT.values(), *REAL.values())]
 put("range:spoavscpu", f"{x(min(r))}--{x(max(r))}")
 
+stages = {(SHORT[r["dataset"]], r["variant"]): r
+          for r in csv.DictReader(open(os.path.join(RESULTS, "stages", "stages.csv")))}
+bars = [(d, v) for d in ("many", "few") for v in ("hybrid", "hybrid-omp12", "resident")]
+for stage in ("kernel", "transfer", "graph", "other"):
+    put(f"stageplot:{stage}", " ".join(f"({i + (i > 2) * 0.6:.1f},{float(stages[b][stage]):.4f})"
+                                       for i, b in enumerate(bars)))
+    for (d, v), r in stages.items():
+        put(f"stage:{d}:{v}:{stage}", f"{float(r[stage]):.2f}")
+        put(f"share:{d}:{v}:{stage}", f"{100 * float(r[stage]) / float(r['total']):.0f}")
+
 with open(os.path.join(HERE, "data.tex"), "w") as f:
     f.write("\n".join(out) + "\n")

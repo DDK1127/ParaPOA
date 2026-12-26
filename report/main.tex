@@ -20,6 +20,10 @@
 \edef\PLOTfew{\csname d:plot:resident:few\endcsname}
 \edef\PLOTvaried{\csname d:plot:resident:varied\endcsname}
 \edef\PLOTmany{\csname d:plot:resident:many\endcsname}
+\edef\STAGEkernel{\csname d:stageplot:kernel\endcsname}
+\edef\STAGEtransfer{\csname d:stageplot:transfer\endcsname}
+\edef\STAGEgraph{\csname d:stageplot:graph\endcsname}
+\edef\STAGEother{\csname d:stageplot:other\endcsname}
 \newcommand{\X}{$\times$}
 
 % Set to false once results/final has been measured with the current code.
@@ -570,16 +574,51 @@ only \D{gain:rmany:resident:8}\X{} on \emph{real-many}. Without snapshots, Resid
 programs. The speedups are smaller than on simulated reads. On \emph{real-few}, the
 whole input takes less than 0.1\,s on the CPU, and Hybrid-12 is slightly faster than Resident.
 
-\subsection{Keeping the Graph on the GPU}
+\subsection{Where the Time Goes}
 
-At $k=8$, Resident is \D{gpuhost:many}\X{} faster than Hybrid-12 on \emph{many} and
-\D{gpuhost:varied}\X{} on \emph{varied}, but about equal on \emph{few} (\D{gpuhost:few}\X{}). With many
-windows, moving graphs and paths between CPU and GPU is expensive. In a separate
-measurement on an RTX 3090, the resident design cut the data sent back to the
-CPU from 646 to 1.1\,MB. With 50 windows there is little to transfer, and
-graph updates use only one thread per window, which probably suits a CPU core better
-than a GPU thread. At $k=8$, stages other than alignment take \D{rest:few}\% of the
-Resident time on \emph{few}. They are the next bottleneck.
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar stacked, bar width=15pt, width=\columnwidth, height=5.4cm,
+    ymin=0, ymax=2.1, ylabel={time (s)}, xmin=-0.6, xmax=6.2,
+    xtick={0,1,2,3.6,4.6,5.6},
+    xticklabels={Hybrid,Hybrid-12,Resident,Hybrid,Hybrid-12,Resident},
+    x tick label style={font=\scriptsize, rotate=25, anchor=north east, inner sep=1pt},
+    ymajorgrids, grid style={gray!25}, label style={font=\small}, y tick label style={font=\footnotesize},
+    legend style={font=\scriptsize, at={(0.98,0.97)}, anchor=north east, draw=none},
+    legend cell align=left, reverse legend]
+  \addplot[fill=blue!65!black, draw=white] coordinates {\STAGEkernel}; \addlegendentry{alignment kernel}
+  \addplot[fill=orange!80, draw=white] coordinates {\STAGEtransfer}; \addlegendentry{packing and transfer}
+  \addplot[fill=green!45!gray!80, draw=white] coordinates {\STAGEgraph}; \addlegendentry{graph updates}
+  \addplot[fill=gray!45, draw=white] coordinates {\STAGEother}; \addlegendentry{consensus and other}
+\end{axis}
+\node[font=\small\itshape] at (1.45,-1.0) {many};
+\node[font=\small\itshape] at (5.05,-1.0) {few};
+\end{tikzpicture}
+\Description{Stacked bars of stage times at k = 8. On many, graph updates and transfer dominate Hybrid, transfer dominates Hybrid-12, and the kernel dominates Resident. On few, graph updates take a large part of Resident.}
+\caption{Time per stage at $k=8$. Graph updates are fusion, sorting, initialization, and CSR construction.}
+\label{fig:stages}
+\end{figure}
+
+In the sequential CPU version, the DP takes \D{cpudp:many}\% of the time on \emph{many}.
+Figure~\ref{fig:stages} shows how the bottleneck moves once the DP runs on the GPU:
+\begin{itemize}
+  \item \textbf{Hybrid:} on \emph{many}, the kernel is only \D{share:many:hybrid:kernel}\% of the total. Graph
+        updates on one CPU thread take \D{share:many:hybrid:graph}\%, and packing and transfer
+        \D{share:many:hybrid:transfer}\%. This is Amdahl's law: a faster kernel alone would hardly help.
+  \item \textbf{Hybrid-12:} twelve threads cut graph updates from \D{stage:many:hybrid:graph} to
+        \D{stage:many:hybrid-omp12:graph}\,s, so packing and transfer become the largest part
+        (\D{share:many:hybrid-omp12:transfer}\%).
+  \item \textbf{Resident:} graphs and paths stay on the GPU, and packing and transfer nearly vanish
+        (\D{share:many:resident:transfer}\%). The kernel is again the largest part, with \D{share:many:resident:kernel}\%.
+\end{itemize}
+
+As a result, Resident is \D{gpuhost:many}\X{} faster than Hybrid-12 on \emph{many} and
+\D{gpuhost:varied}\X{} on \emph{varied}. On \emph{few} the two are about equal (\D{gpuhost:few}\X{}), because the
+gain in the kernel and in transfer is lost in graph updates: they take \D{stage:few:resident:graph}\,s on the
+GPU but only \D{stage:few:hybrid-omp12:graph}\,s on 12 CPU threads. Each window is updated by a single thread, so
+50 windows keep only 50 slow GPU threads busy. Parallel fusion inside a window is therefore
+the most promising next step for this case.
 
 \subsection{Contribution of Each Optimization}
 
