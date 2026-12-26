@@ -178,30 +178,12 @@ W <window_id> <num_reads>
 
 Outputs and the truth file are FASTA with names `w<window_id>`.
 
-## TODO
+## Results
 
-Core:
+On one RTX A6000, the GPU-resident version with k = 8 is 31x to 67x faster than one CPU thread and 3.8x to 6.2x faster than our best multi-threaded CPU run. With few windows, raising k from 1 to 8 alone gives 4.9x.
 
-- [x] Sequential CPU POA: graph, DP alignment, fusion, consensus
-- [x] Datasets and correctness tests: deletions, multi-branch graphs, fixed inputs with expected outputs
-- [x] Basic GPU POA (k = 1), matching the CPU output window by window
-- [x] Snapshot-parallel POA on the GPU (k = 2)
-- [x] Graph consistency and accuracy: DAG checks, duplicate node counts, consensus accuracy
-- [x] Benchmark and analysis: CPU sequential vs. GPU k = 1, 2, 4, 8 (see [results](results/README.md))
-- [x] Realistic datasets (Badread on a bacterial genome; see [accuracy](results/badread/README.md))
-- [x] Final comparison of all variants on one machine (see [final results](results/final/README.md))
-- [ ] Real ONT reads
-- [ ] Comparison with spoa, abPOA and cudapoa
+- [Final comparison](results/final/README.md) of all variants on one machine
+- [Accuracy](results/badread/README.md) of snapshot grouping with Badread errors on *E. coli* sequence
+- [All measurements](results/README.md), including the individual optimization studies
 
-Optional, in order of priority:
-
-- [x] Snapshot k = 4, 8
-- [x] OpenMP CPU baseline (`poa_seq -t N`, one window per thread)
-- [x] GPU alignment work queue (persistent warp workers, largest-first jobs and reusable DP slots)
-- [x] Parallel prefix scan for the row dependency in the DP (warp shuffles; see [measurements](results/README.md#warp-prefix-scan-on-rtx-3060wsl))
-- [x] 16-bit DP scores (packed storage, int32 arithmetic and automatic overflow fallback)
-- [ ] Adaptive group size
-- [ ] Adaptive banding
-- [ ] Duplicate node merging
-- [ ] DAG-level parallelism
-- [x] GPU-resident window loop (fusion, topological sort and consensus)
+All reads are simulated, and other POA tools (spoa, abPOA, cudapoa) were not measured.
