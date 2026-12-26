@@ -89,26 +89,31 @@ The DP is expensive. In our sequential implementation it takes
 instructions compute several DP cells at once~\cite{vaser2017racon,gao2021abpoa},
 and GPU tools process many windows (short regions of the genome) at
 once~\cite{genomeworks}. Neither changes the order inside a window: each read is
-aligned to the graph left by the previous read. When there are few windows with
-many reads, a GPU therefore has too little parallel work.
+aligned to the graph left by the previous read.
 
-Our key observation is that POA only \emph{adds} nodes and edges. An alignment
+This order becomes a problem on a GPU, which is only fast when it has thousands of things to do at
+once. With thousands of windows it does. But when one small region is sequenced many
+times, there are few windows with many reads, and most of the GPU sits idle. In our tests with 50 windows, the
+GPU without snapshots was even \emph{slower} than a 12-core CPU. The work is there, but the read order hides it.
+
+\textbf{Our idea} is to relax that order. The key observation is that POA only \emph{adds} nodes and edges. An alignment
 against an older version of the graph is still a valid path in the newer one,
 so it can still be fused. Several reads can thus be aligned at the same time
 against one \emph{snapshot} of the graph. The price is that these reads do not
 see each other's changes, which may affect the consensus.
 
-This project makes three contributions:
-\begin{itemize}
-  \item \textbf{Snapshot-parallel POA}, which adds parallelism across the reads
-        of a window, and a study of when it helps.
-  \item \textbf{A CUDA implementation} that combines it with parallelism across
-        windows and within a DP row, in a hybrid CPU--GPU version and a version
-        that keeps the graphs on the GPU.
-  \item \textbf{An evaluation} of speed against a multi-threaded CPU baseline,
-        of each optimization, and of accuracy, including errors that depend on
-        the sequence.
-\end{itemize}
+This raises three questions, which the rest of the report answers:
+\begin{enumerate}
+  \item \textbf{How much speed} do snapshots bring, and when? (Sections~\ref{sec:overall}--\ref{sec:spoa})
+  \item \textbf{What limits the speed} once alignment runs in parallel? (Sections~\ref{sec:challenges}
+        and~\ref{sec:stages})
+  \item \textbf{What does it cost} in accuracy, and how should $k$, the number of reads
+        per snapshot, be chosen? (Sections~\ref{sec:accuracy} and~\ref{sec:choose})
+\end{enumerate}
+
+To answer them, we built a sequential and a multi-threaded CPU version, a hybrid CPU--GPU version, and a
+version that keeps the graphs on the GPU. We evaluate them on simulated and real reads and against
+spoa, the SIMD library used by Racon.
 
 \begin{figure}[t]
 \centering
@@ -378,6 +383,9 @@ GPU. The loop repeats until all reads are fused.}
 
 \section{How Parallelization Is Done}
 
+Snapshots create independent alignments. The next task is to map them, and the work inside each
+of them, to the hardware.
+
 \textbf{GPU terms.} A \emph{warp} is a group of 32 threads that execute the same
 instruction together. Its threads, called \emph{lanes}, can pass values to each other directly
 through a \emph{shuffle}. A \emph{block} contains one or more warps. They share a small fast memory
@@ -509,19 +517,22 @@ reproduce the sequential one exactly. Three kinds of tests check this:
         stored results.
 \end{itemize}
 
-\subsection{Challenges}
+\subsection{Challenges: A Moving Bottleneck}
+\label{sec:challenges}
 
-\begin{itemize}
-  \item \textbf{The bottleneck kept moving.} After the scan, the CPU stages of the
-        hybrid version dominated. This led to the OpenMP stages and then to the
-        resident version.
-  \item \textbf{High occupancy was not enough.} Profiling our first kernel on an RTX
-        3090 showed 80\% occupancy, but in 79\% of the cycles no warp was ready to
-        issue, because most threads waited for the serial scan.
-  \item \textbf{Exact results.} Ties between equal scores are common, and two correct programs
-        can choose different paths. All our versions use the same tie-breaking order, so any
-        difference in output is a bug.
-\end{itemize}
+The design above was not our first one. Each version solved one problem and exposed the next:
+\begin{enumerate}
+  \item \textbf{The GPU was busy but not working.} Profiling our first kernel on an RTX 3090 showed
+        80\% occupancy, but in 79\% of the cycles no warp was ready to issue. Most threads waited
+        while one thread resolved the left dependency. The prefix scan made the kernel 5.4\X{} faster.
+  \item \textbf{A fast kernel was not enough.} The total time improved by only 1.4\X{}, because the graph updates still
+        ran on one CPU thread. We spread them over OpenMP threads.
+  \item \textbf{Then data movement dominated.} Graphs and paths crossed between CPU and GPU in every
+        round. This led to the resident version.
+\end{enumerate}
+Section~\ref{sec:stages} shows the same path in measurements of the final code. One further difficulty was
+constant: ties between equal scores are common, and two correct programs can choose different
+paths. All our versions therefore use the same tie-breaking order, so any difference in output is a bug.
 
 \section{Experimental Methodology}
 
@@ -591,6 +602,7 @@ Resident & 1 & \D{t:many:resident:1} (\D{best:many:resident:1}\X) & \D{t:few:res
 \end{table}
 
 \subsection{Overall Speed}
+\label{sec:overall}
 
 Table~\ref{tab:total} shows the main result. Resident with $k=8$ is the fastest
 version on every simulated dataset: \D{range:one}\X{} faster than one CPU thread and
@@ -626,7 +638,7 @@ spoa & many & \D{spoascale:many:12}\X & \D{spoaeff:many}\% & \D{spoascale:many:2
 slower than the multi-threaded CPU, because only 50 alignments run at a time. With $k=8$,
 Resident becomes \D{best:few:resident:8}\X{} faster than the CPU.
 
-\subsection{Effect of the Snapshot Size}
+\subsection{When Do Snapshots Help?}
 
 \begin{figure}[t]
 \centering
@@ -647,7 +659,7 @@ Resident becomes \D{best:few:resident:8}\X{} faster than the CPU.
 \label{fig:k}
 \end{figure}
 
-Figure~\ref{fig:k} isolates the effect of $k$ in Resident. On \emph{few}, $k=8$ gives
+Snapshots help when the GPU would otherwise be idle. Figure~\ref{fig:k} isolates their effect in Resident. On \emph{few}, $k=8$ gives
 \D{gain:few:resident:8}\X{} in total and \D{dpgain:few:resident:8}\X{} in the alignment kernel. On \emph{many}, 2{,}000
 windows already fill the GPU, and the kernel gains only \D{dpgain:many:resident:8}\X{}.
 \emph{Varied} lies in between: as short windows finish, fewer alignments remain per
@@ -683,7 +695,7 @@ Speedup over spoa & \D{vsspoa:many}\X & \D{vsspoa:few}\X & \D{vsspoa:varied}\X &
 \end{tabular}
 \end{table}
 
-Our own CPU code has no hand-written SIMD, so Table~\ref{tab:spoa} adds spoa, the library used by
+So far we compared only with our own code, which has no hand-written SIMD. Therefore Table~\ref{tab:spoa} adds spoa, the library used by
 Racon, as an external baseline. It is \D{range:spoavscpu}\X{} faster than our CPU version. Resident with
 $k=8$ is still \D{range:spoa:all}\X{} faster than spoa, comparing one GPU with one 12-core CPU. Consensus
 identity is nearly the same for both.
@@ -717,6 +729,7 @@ programs. The speedups are smaller than on simulated reads. On \emph{real-few}, 
 whole input takes less than 0.1\,s on the CPU, and Hybrid-12 is slightly faster than Resident.
 
 \subsection{Where the Time Goes}
+\label{sec:stages}
 
 \begin{figure}[t]
 \centering
@@ -781,7 +794,7 @@ Work queue (forced on) & \D{abl:many:Q}\X & \D{abl:few:Q}\X & \D{abl:varied:Q}\X
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:ablation} removes one factor at a time. This study ran on an RTX
+Is every optimization worth keeping? Table~\ref{tab:ablation} removes one factor at a time. This study ran on an RTX
 3060 with a single CPU thread, so its times must not be combined with
 Table~\ref{tab:total}. The prefix scan matters most when there are many
 alignments, and snapshots matter most on \emph{few}. The work queue
@@ -795,7 +808,8 @@ DP tables on \emph{many} shrink from \D{queuemem:many:static} to \D{queuemem:man
 assigns waiting blocks to free slots, which probably leaves little imbalance to remove
 when memory is plentiful. We did not isolate why the two GPUs differ.
 
-\subsection{Accuracy}
+\subsection{Accuracy: The Price of Snapshots}
+\label{sec:accuracy}
 
 \begin{table}[t]
 \caption{Extra consensus errors per 10{,}000 bases compared with $k=1$. ``Identity''
@@ -823,7 +837,7 @@ is for $k=1$. The outer 20 bases of each window are excluded.}
 \end{tabular}
 \end{table}
 
-On the speed datasets, going from $k=1$ to $k=8$ lowers identity by at most 0.03
+Speed is only useful if the consensus stays correct. On the speed datasets, going from $k=1$ to $k=8$ lowers identity by at most 0.03
 percentage points. Table~\ref{tab:acc} adds harder simulated cases and real reads.
 \begin{itemize}
   \item \textbf{Real reads:} with 30 reads, the consensus of all 2{,}000 windows matches the
@@ -913,15 +927,18 @@ races, and its output is deterministic.
 
 \section{Conclusions}
 
-ParaPOA shows that the read order in POA can be relaxed. Aligning $k$ reads to one
-snapshot creates parallel work inside a window. With $k=8$ on the GPU, our program is
-\D{range:spoa:all}\X{} faster than spoa on a 12-core CPU.
-
-Three lessons stand out. First, snapshots pay off when windows are scarce:
-\D{gain:few:resident:8}\X{} on \emph{few} against \D{gain:many:resident:8}\X{} on \emph{many}. Second,
-$k$ should be chosen relative to the number of reads; on real reads with about 1\% errors, $k\le 16$ with 30 reads
-caused no measurable loss, while noisier reads call for a smaller $k$. Third, once the DP is fast, graph updates and data movement
-decide the total time.
+We started from a mismatch: a GPU needs many independent tasks, but POA adds the reads of a window one at
+a time. ParaPOA relaxes this order. It aligns $k$ reads to one snapshot of the graph and fuses them in
+order. With $k=8$ on the GPU, it is \D{range:spoa:all}\X{} faster than spoa on a 12-core CPU. The answers to our three
+questions are:
+\begin{enumerate}
+  \item \textbf{Speed:} snapshots pay off when windows are scarce, with \D{gain:few:resident:8}\X{} on \emph{few} against
+        \D{gain:many:resident:8}\X{} on \emph{many}. With few windows, they decide whether the GPU beats spoa at all.
+  \item \textbf{Limits:} once the DP is fast, graph updates and data movement decide the total time.
+        Keeping the graph on the GPU removes most of the data movement.
+  \item \textbf{Accuracy:} $k$ must stay small compared with the number of reads. On real reads with about 1\% errors,
+        $k\le 16$ with 30 reads caused no measurable loss, while noisier reads call for a smaller $k$.
+\end{enumerate}
 
 Future work should test more real datasets and compare directly with cudapoa and
 abPOA. Promising extensions are a group size that grows as the graph becomes stable,
