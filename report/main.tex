@@ -23,7 +23,7 @@
 \newcommand{\X}{$\times$}
 
 % Set to false once results/final has been measured with the current code.
-\newif\ifdraftnumbers \draftnumberstrue
+\newif\ifdraftnumbers \draftnumbersfalse
 
 \begin{document}
 
@@ -32,19 +32,16 @@
 
 \author{Cheng-En Dong}
 \affiliation{%
-  \department{Student ID: 314553040}
   \institution{National Yang Ming Chiao Tung University}
   \city{Hsinchu}
   \country{Taiwan}}
 \author{Po-Yu Shen}
 \affiliation{%
-  \department{Student ID: [FILL IN]}
   \institution{National Yang Ming Chiao Tung University}
   \city{Hsinchu}
   \country{Taiwan}}
 \author{Chin-Sheng Chung}
 \affiliation{%
-  \department{Student ID: [FILL IN]}
   \institution{National Yang Ming Chiao Tung University}
   \city{Hsinchu}
   \country{Taiwan}}
@@ -55,10 +52,9 @@ Partial Order Alignment (POA) builds a consensus from noisy DNA reads, but adds
 reads to its graph one at a time. ParaPOA removes this limit: it aligns $k$
 reads of a window against the same graph snapshot in parallel, then fuses them
 in order. We combine this with parallelism across windows and inside each
-alignment, all on the GPU. On an RTX A6000,
-$k=8$ is \D{range:best}\X{} faster than our best multi-threaded CPU version. With few
-windows, snapshots alone give \D{gain:few:resident:8}\X{}. Accuracy loss is small while $k$ stays
-well below the read count.
+alignment, all on the GPU. On an RTX A6000, $k=8$ is \D{range:spoa:all}\X{} faster than the SIMD
+library spoa on a 12-core CPU. With few windows, snapshots alone give \D{gain:few:resident:8}\X{}. On
+real reads with about 1\% errors, $k\le 16$ caused no measurable accuracy loss.
 \end{abstract}
 
 \maketitle
@@ -326,7 +322,7 @@ GPU. The loop repeats until all reads are fused.}
 
 Table~\ref{tab:levels} maps each level of parallelism to hardware. We wrote all
 parallel parts ourselves in CUDA and OpenMP and use no POA, alignment, or GPU
-primitive library.
+primitive library. External tools serve only for data preparation and as a baseline.
 
 \begin{table}[t]
 \caption{Levels of parallelism in ParaPOA.}
@@ -439,12 +435,24 @@ Badread~\cite{wick2019badread}, using its random error model and its
 are five times as likely in runs of equal bases (homopolymers). We use 300 windows
 with 30 reads and 60 windows with 200 reads.
 
+\textbf{Real data.} We use a public PromethION run of \emph{E.\,coli} K-12 MG1655,
+ENA accession ERR17025883~\cite{ena_microbench}, and take reads from the first
+400\,MB of the file. Reads that are shorter than 1{,}000 bases, have a mean quality below 7,
+or map ambiguously are dropped. We map the rest to the reference genome (U00096.3) with
+minimap2~\cite{li2018minimap2}, cut the genome into 500-base windows, and take
+the piece of each read that spans a window. The first piece is the backbone, so the reference
+is used only to place reads and to measure accuracy and never enters the graph. This gives
+\emph{real-many} (2{,}000 windows, 30 reads each) and \emph{real-few} (50 windows,
+50 reads each). The mean read errors are \D{rerr:real-new}\% and \D{rerr:real-new-few}\%.
+
 \textbf{Compared versions.} \emph{CPU} with 1, 12, and 24 threads; \emph{Hybrid} with one CPU
 thread; \emph{Hybrid-12} with 12 CPU threads; and \emph{Resident}.
+As an external baseline we run spoa 4.1.4~\cite{vaser2017racon} with the same scores, global alignment,
+and one window per thread.
 
-\textbf{Protocol.} Times are medians of three interleaved passes and exclude file
-loading. The server is shared, so a run started only when other processes used
-at most three CPU threads, and we checked again afterwards. Every output was
+\textbf{Protocol.} Times are medians of five interleaved passes and exclude file
+loading. The server is shared, so we recorded the load of other processes around every
+run; it never exceeded 1.1 CPU threads. Every ParaPOA output was
 compared byte by byte with the sequential CPU program at the same $k$. Unit tests
 also compare complete alignment paths and graphs. Accuracy is identity to the
 true sequence, based on edit distance.
@@ -481,9 +489,9 @@ Resident & 1 & \D{t:many:resident:1} (\D{best:many:resident:1}\X) & \D{t:few:res
 \subsection{Overall Speed}
 
 Table~\ref{tab:total} shows the main result. Resident with $k=8$ is the fastest
-version on every dataset: \D{range:one}\X{} faster than one CPU thread and
-\D{range:best}\X{} faster than the best multi-threaded CPU run. We consider the second number the
-fair one.
+version on every simulated dataset: \D{range:one}\X{} faster than one CPU thread and
+\D{range:best}\X{} faster than our best multi-threaded CPU run. The second number is the
+fairer one; Section~\ref{sec:spoa} adds an external baseline.
 
 \textbf{CPU scaling.} Twelve threads give \D{one:many:cpu-12t:1}\X{}, \D{one:few:cpu-12t:1}\X{}, and
 \D{one:varied:cpu-12t:1}\X{} on many, few, and varied, a parallel efficiency of \D{eff:many:cpu-12t}\%,
@@ -527,6 +535,41 @@ CSR construction run once per round and not once per read. For this reason the
 total time in Hybrid on \emph{many} falls by \D{gain:many:hybrid:8}\X{} at $k=8$, although its kernel
 improves by only \D{dpgain:many:hybrid:8}\X{}.
 
+\subsection{Comparison with spoa and Real Reads}
+\label{sec:spoa}
+
+\begin{table}[t]
+\caption{Total time in seconds on simulated and real reads. CPU and spoa use the best of 1, 12,
+and 24 threads. The last row is the speedup of Resident ($k=8$) over spoa.}
+\label{tab:spoa}
+\small
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{\textbf{Simulated}} & \multicolumn{2}{c}{\textbf{Real}} \\
+\textbf{Version} & \textbf{many} & \textbf{few} & \textbf{varied} & \textbf{many} & \textbf{few} \\
+\midrule
+Our CPU, best & \D{best:cpu:many} & \D{best:cpu:few} & \D{best:cpu:varied} & \D{best:cpu:rmany} & \D{best:cpu:rfew} \\
+spoa, best & \D{spoa:many} & \D{spoa:few} & \D{spoa:varied} & \D{spoa:rmany} & \D{spoa:rfew} \\
+Hybrid-12, $k=8$ & \D{t:many:hybrid-omp12:8} & \D{t:few:hybrid-omp12:8} & \D{t:varied:hybrid-omp12:8} & \D{t:rmany:hybrid-omp12:8} & \D{t:rfew:hybrid-omp12:8} \\
+Resident, $k=1$ & \D{t:many:resident:1} & \D{t:few:resident:1} & \D{t:varied:resident:1} & \D{t:rmany:resident:1} & \D{t:rfew:resident:1} \\
+Resident, $k=8$ & \D{t:many:resident:8} & \D{t:few:resident:8} & \D{t:varied:resident:8} & \D{t:rmany:resident:8} & \D{t:rfew:resident:8} \\
+\midrule
+Speedup over spoa & \D{vsspoa:many}\X & \D{vsspoa:few}\X & \D{vsspoa:varied}\X & \D{vsspoa:rmany}\X & \D{vsspoa:rfew}\X \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Our own CPU code has no hand-written SIMD, so Table~\ref{tab:spoa} adds spoa, the library used by
+Racon, as an external baseline. It is \D{range:spoavscpu}\X{} faster than our CPU version. Resident with
+$k=8$ is still \D{range:spoa:all}\X{} faster than spoa, comparing one GPU with one 12-core CPU. Consensus
+identity is nearly the same for both.
+
+The real reads confirm the main pattern. Snapshots give \D{gain:rfew:resident:8}\X{} on \emph{real-few} but
+only \D{gain:rmany:resident:8}\X{} on \emph{real-many}. Without snapshots, Resident on \emph{real-few} is slower than both CPU
+programs. The speedups are smaller than on simulated reads. On \emph{real-few}, the
+whole input takes less than 0.1\,s on the CPU, and Hybrid-12 is slightly faster than Resident.
+
 \subsection{Keeping the Graph on the GPU}
 
 At $k=8$, Resident is \D{gpuhost:many}\X{} faster than Hybrid-12 on \emph{many} and
@@ -560,10 +603,16 @@ Work queue (forced on) & \D{abl:many:Q}\X & \D{abl:few:Q}\X & \D{abl:varied:Q}\X
 Table~\ref{tab:ablation} removes one factor at a time. This study ran on an RTX
 3060 with a single CPU thread, so its times must not be combined with
 Table~\ref{tab:total}. The prefix scan matters most when there are many
-alignments, and snapshots matter most on \emph{few}. The work queue balances load and
+alignments, and snapshots matter most on \emph{few}. The work queue
 helps by about 10\% on the two larger datasets, but costs 8\% on \emph{few}, where
-every alignment already has a worker. This is why the program enables the queue
-only for large batches.
+every alignment already has a worker.
+
+\textbf{Load balancing on the A6000.} We repeated the queue test with Hybrid-12 at $k=8$.
+There, forcing the queue is \emph{slower} than giving each alignment its own block, by a factor of
+\D{queue:many}, \D{queue:few}, and \D{queue:varied} on many, few, and varied. Its clear benefit is memory:
+DP tables on \emph{many} shrink from \D{queuemem:many:static} to \D{queuemem:many:queue}\,GiB. The hardware already
+assigns waiting blocks to free slots, which probably leaves little imbalance to remove
+when memory is plentiful. We did not isolate why the two GPUs differ.
 
 \subsection{Accuracy}
 
@@ -583,6 +632,9 @@ is for $k=1$. The outer 20 bases of each window are excluded.}
 30 nanopore (10\%) & \D{id:nanopore2023-90-r30}\% & \D{acc:nanopore2023-90-r30:2} & \D{acc:nanopore2023-90-r30:4} & \D{acc:nanopore2023-90-r30:8} & \D{acc:nanopore2023-90-r30:16} & \D{acc:nanopore2023-90-r30:32} \\
 30 homopol. (10\%) & \D{id:homopolymer-90-r30}\% & \D{acc:homopolymer-90-r30:2} & \D{acc:homopolymer-90-r30:4} & \D{acc:homopolymer-90-r30:8} & \D{acc:homopolymer-90-r30:16} & \D{acc:homopolymer-90-r30:32} \\
 \midrule
+30 \textbf{real} (\D{rerr:real-new}\%) & \D{id:real-new}\% & \D{acc:real-new:2} & \D{acc:real-new:4} & \D{acc:real-new:8} & \D{acc:real-new:16} & \D{acc:real-new:32} \\
+50 \textbf{real} (\D{rerr:real-new-few}\%) & \D{id:real-new-few}\% & \D{acc:real-new-few:2} & \D{acc:real-new-few:4} & \D{acc:real-new-few:8} & \D{acc:real-new-few:16} & \D{acc:real-new-few:32} \\
+\midrule
 200 random (10\%) & \D{id:random-90-r200}\% & \D{acc:random-90-r200:2} & \D{acc:random-90-r200:4} & \D{acc:random-90-r200:8} & \D{acc:random-90-r200:16} & \D{acc:random-90-r200:32} \\
 200 nanopore (10\%) & \D{id:nanopore2023-90-r200}\% & \D{acc:nanopore2023-90-r200:2} & \D{acc:nanopore2023-90-r200:4} & \D{acc:nanopore2023-90-r200:8} & \D{acc:nanopore2023-90-r200:16} & \D{acc:nanopore2023-90-r200:32} \\
 200 homopol. (10\%) & \D{id:homopolymer-90-r200}\% & \D{acc:homopolymer-90-r200:2} & \D{acc:homopolymer-90-r200:4} & \D{acc:homopolymer-90-r200:8} & \D{acc:homopolymer-90-r200:16} & \D{acc:homopolymer-90-r200:32} \\
@@ -591,15 +643,18 @@ is for $k=1$. The outer 20 bases of each window are excluded.}
 \end{table}
 
 On the speed datasets, going from $k=1$ to $k=8$ lowers identity by at most 0.03
-percentage points. Table~\ref{tab:acc} tests harder cases.
+percentage points. Table~\ref{tab:acc} adds harder simulated cases and real reads.
 \begin{itemize}
-  \item \textbf{$k\le 4$ costs almost nothing:} at most 0.7 extra errors per 10{,}000
+  \item \textbf{Real reads:} with 30 reads, the consensus of all 2{,}000 windows matches the
+        reference exactly inside the window ends for every $k$ up to 16. Only $k=32$,
+        where all reads form one group, adds errors.
+  \item \textbf{Simulated reads, $k\le 4$:} at most 0.7 extra errors per 10{,}000
         bases.
-  \item \textbf{$k=8$ costs little:} at most 2.6 extra errors with 30 reads. For
+  \item \textbf{Simulated reads, $k=8$:} at most 2.6 extra errors with 30 reads. For
         comparison, shuffling the read order in standard POA changed the same
         dataset by 0.3 to 1.5.
-  \item \textbf{The ratio of $k$ to the read count matters, not $k$ alone.} With 30 reads,
-        $k=16$ costs up to 12 errors, and $k=32$ puts all reads in one group, so
+  \item \textbf{The ratio of $k$ to the read count matters, not $k$ alone.} With 30
+        simulated reads, $k=16$ costs up to 12 errors, and $k=32$ puts all reads in one group, so
         no read sees any other and accuracy collapses. With 200 reads, even
         $k=32$ shows no measurable loss.
   \item \textbf{Homopolymer errors do not make snapshots worse.} They lower the
@@ -614,10 +669,11 @@ lower on \emph{few} (\D{wid:few:1}\%) than on \emph{many} (\D{wid:many:1}\%), al
 
 \subsection{Limitations}
 
-All reads are simulated; we did not test real sequencing data. We also did not
-measure spoa, abPOA, or cudapoa, which we had planned as baselines, so we make no
-claim of being faster than these tools. Our CPU code has no hand-written SIMD.
-Adaptive banding and adaptive group sizes from our proposal were not implemented.
+Our real data is one run of one bacterium with a low error rate. Its accuracy
+result does not carry over to noisier reads: real reads with a higher error rate can
+lose more accuracy than our simulated ones, so a smaller $k$ is safer there. We did not
+measure abPOA or cudapoa, which we had planned as baselines, so we make no claim of being faster than
+these tools. Adaptive banding and adaptive group sizes from our proposal were not implemented.
 
 \section{Related Work}
 
@@ -665,15 +721,15 @@ races, and its output is deterministic.
 
 ParaPOA shows that the read order in POA can be relaxed. Aligning $k$ reads to one
 snapshot creates parallel work inside a window. With $k=8$ on the GPU, our program is
-\D{range:best}\X{} faster than our best multi-threaded CPU version.
+\D{range:spoa:all}\X{} faster than spoa on a 12-core CPU.
 
 Three lessons stand out. First, snapshots pay off when windows are scarce:
 \D{gain:few:resident:8}\X{} on \emph{few} against \D{gain:many:resident:8}\X{} on \emph{many}. Second,
-$k$ should be chosen relative to the number of reads; in our tests about a quarter of the reads or less
-kept the loss small. Third, once the DP is fast, graph updates and data movement
+$k$ should be chosen relative to the number of reads; on real reads with about 1\% errors, $k\le 16$ with 30 reads
+caused no measurable loss, while noisier reads call for a smaller $k$. Third, once the DP is fast, graph updates and data movement
 decide the total time.
 
-Future work should test real reads and compare directly with cudapoa and
+Future work should test more real datasets and compare directly with cudapoa and
 abPOA. Promising extensions are a group size that grows as the graph becomes stable,
 merging duplicate nodes after each group, banded DP, and parallel fusion inside a
 window.
