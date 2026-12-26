@@ -1,0 +1,951 @@
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{enumitem}
+
+\settopmatter{printacmref=false}
+\setcopyright{none}
+\pagestyle{plain}
+\setlist{leftmargin=*, topsep=2pt, itemsep=1pt}
+
+% Measured numbers come from results/ through make_data.py.
+\input{data}
+\newcommand{\D}[1]{\ifcsname d:#1\endcsname\csname d:#1\endcsname\else\errmessage{no data: #1}\fi}
+% pgfplots needs its coordinates fully expanded.
+\edef\PLOTfew{\csname d:plot:resident:few\endcsname}
+\edef\PLOTvaried{\csname d:plot:resident:varied\endcsname}
+\edef\PLOTmany{\csname d:plot:resident:many\endcsname}
+\edef\STAGEkernel{\csname d:stageplot:kernel\endcsname}
+\edef\STAGEtransfer{\csname d:stageplot:transfer\endcsname}
+\edef\STAGEgraph{\csname d:stageplot:graph\endcsname}
+\edef\STAGEother{\csname d:stageplot:other\endcsname}
+\edef\SPOAone{\csname d:spoaplot:1\endcsname}
+\edef\SPOAeight{\csname d:spoaplot:8\endcsname}
+\newcommand{\X}{$\times$}
+
+% Set to false once results/final has been measured with the current code.
+\newif\ifdraftnumbers \draftnumbersfalse
+
+\begin{document}
+
+\title{ParaPOA: Relaxing Read-Order Dependency for Scalable\\Partial Order Alignment on GPUs}
+\subtitle{Parallel Programming Final Project Report}
+
+\author{Cheng-En Dong}
+\affiliation{%
+  \institution{National Yang Ming Chiao Tung University}
+  \city{Hsinchu}
+  \country{Taiwan}}
+\author{Po-Yu Shen}
+\affiliation{%
+  \institution{National Yang Ming Chiao Tung University}
+  \city{Hsinchu}
+  \country{Taiwan}}
+\author{Chin-Sheng Chung}
+\affiliation{%
+  \institution{National Yang Ming Chiao Tung University}
+  \city{Hsinchu}
+  \country{Taiwan}}
+\renewcommand{\shortauthors}{Dong, Shen, and Chung}
+
+\begin{abstract}
+Partial Order Alignment (POA) builds a consensus from noisy DNA reads, but adds
+reads to its graph one at a time. ParaPOA removes this limit: it aligns $k$
+reads of a window against the same graph snapshot in parallel, then fuses them
+in order. We combine this with parallelism across windows and inside each
+alignment, all on the GPU. On an RTX A6000, $k=8$ is \D{range:spoa:all}\X{} faster than the SIMD
+library spoa on a 12-core CPU. With few windows, snapshots alone give \D{gain:few:resident:8}\X{}. On
+real reads with about 1\% errors, $k\le 16$ caused no measurable accuracy loss.
+\end{abstract}
+
+\maketitle
+
+\ifdraftnumbers
+\noindent\textcolor{red}{\textbf{DRAFT:} the Resident times were measured before the block scan
+was rewritten and must be measured again.}
+\fi
+
+\section{Introduction}
+
+Long-read sequencers produce DNA reads that are thousands of bases long but
+contain many errors. To recover the true sequence of a region, a pipeline
+collects the reads that cover it, aligns them to each other, and votes on every
+position. The result is called the \emph{consensus}.
+
+Partial Order Alignment (POA)~\cite{lee2002poa} is a standard algorithm for this
+step and is used by polishing tools such as Racon~\cite{vaser2017racon}. POA
+stores the reads as a directed acyclic graph. Each node is a base and each read
+is a path (Figure~\ref{fig:poa}a). For every new read, POA aligns the read to
+the graph with dynamic programming (DP), then \emph{fuses} it into the graph.
+The consensus is the path with the most read support.
+
+The DP is expensive. In our sequential implementation it takes
+\D{cpudp:many}--\D{cpudp:few}\% of the run time. Existing tools speed it up in two ways: SIMD
+instructions compute several DP cells at once~\cite{vaser2017racon,gao2021abpoa},
+and GPU tools process many windows (short regions of the genome) at
+once~\cite{genomeworks}. Neither changes the order inside a window: each read is
+aligned to the graph left by the previous read.
+
+This order becomes a problem on a GPU, which is only fast when it has thousands of things to do at
+once. With thousands of windows it does. But when one small region is sequenced many
+times, there are few windows with many reads, and most of the GPU sits idle. In our tests with 50 windows, the
+GPU without snapshots was even \emph{slower} than a 12-core CPU. The work is there, but the read order hides it.
+
+\textbf{Our idea} is to relax that order. The key observation is that POA only \emph{adds} nodes and edges. An alignment
+against an older version of the graph is still a valid path in the newer one,
+so it can still be fused. Several reads can thus be aligned at the same time
+against one \emph{snapshot} of the graph. The price is that these reads do not
+see each other's changes, which may affect the consensus.
+
+This raises three questions, which the rest of the report answers:
+\begin{enumerate}
+  \item \textbf{How much speed} do snapshots bring, and when? (Sections~\ref{sec:overall}--\ref{sec:spoa})
+  \item \textbf{What limits the speed} once alignment runs in parallel? (Sections~\ref{sec:challenges}
+        and~\ref{sec:stages})
+  \item \textbf{What does it cost} in accuracy, and how should $k$, the number of reads
+        per snapshot, be chosen? (Sections~\ref{sec:accuracy} and~\ref{sec:choose})
+\end{enumerate}
+
+To answer them, we built a sequential and a multi-threaded CPU version, a hybrid CPU--GPU version, and a
+version that keeps the graphs on the GPU. We evaluate them on simulated and real reads and against
+spoa, the SIMD library used by Racon.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    font=\small,
+    base/.style={circle, draw, minimum size=5.5mm, inner sep=0pt,
+                 font=\small\ttfamily},
+    e/.style={-{Stealth[length=1.6mm]}},
+    heavy/.style={e, very thick},
+    w/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  % (a) reads and POA graph
+  \node[anchor=west, font=\small\bfseries] at (-0.6,1.55) {(a)};
+  \node[anchor=west, font=\footnotesize\ttfamily, align=left] at (-0.1,1.05)
+       {r1: A C G T A\quad r2: A C T T A\quad r3: A C G - A};
+  \node[base] (a1) at (0,0) {A};
+  \node[base] (c2) at (1.2,0) {C};
+  \node[base] (g3) at (2.4,0) {G};
+  \node[base] (t4) at (3.6,0) {T};
+  \node[base] (a5) at (4.8,0) {A};
+  \node[base] (t3) at (2.4,-0.95) {T};
+  \draw[heavy] (a1) -- node[w, above] {3} (c2);
+  \draw[heavy] (c2) -- node[w, above] {2} (g3);
+  \draw[heavy] (g3) -- node[w, above] {1} (t4);
+  \draw[heavy] (t4) -- node[w, above] {2} (a5);
+  \draw[e] (c2) -- node[w, below left] {1} (t3);
+  \draw[e] (t3) -- node[w, below right] {1} (t4);
+  \draw[e] (g3) to[bend left=50] node[w, above] {1} (a5);
+  \draw[dotted, thick] (g3) -- (t3);
+
+  % (b) DP dependencies
+  \begin{scope}[yshift=-2.1cm]
+    \node[anchor=west, font=\small\bfseries] at (-0.6,0.1) {(b)};
+    % pairwise alignment: 3x3 grid
+    \begin{scope}[xshift=0.2cm, yshift=-0.35cm]
+      \fill[blue!20] (0,-0.45) rectangle (0.9,0);
+      \fill[blue!20] (0,-0.9) rectangle (0.45,-0.45);
+      \fill[orange!60] (0.45,-0.9) rectangle (0.9,-0.45);
+      \draw[step=0.45, gray] (0,-1.35) grid (1.35,0);
+      \draw[e] (0.225,-0.225) -- (0.62,-0.62);
+      \draw[e] (0.675,-0.225) -- (0.675,-0.55);
+      \draw[e] (0.225,-0.675) -- (0.55,-0.675);
+      \node[font=\footnotesize, align=center] at (0.675,-1.75)
+           {sequence $\times$ read};
+    \end{scope}
+    % POA: rows are graph nodes in topological order
+    \begin{scope}[xshift=2.6cm, yshift=-0.35cm]
+      \foreach \lbl [count=\r from 0] in {A,C,G,T$'$,T,A}
+        \node[anchor=east, font=\scriptsize\ttfamily]
+             at (0,-0.225-\r*0.3) {\lbl};
+      % predecessor rows of T: G (row 2) and T' (row 3)
+      \fill[blue!20] (0.45,-0.6) rectangle (1.35,-0.9);
+      \fill[blue!20] (0.45,-0.9) rectangle (1.35,-1.2);
+      \fill[green!35] (0.45,-1.2) rectangle (0.9,-1.5);
+      \fill[orange!60] (0.9,-1.2) rectangle (1.35,-1.5);
+      \draw[gray] (0,-1.8) grid[xstep=0.45, ystep=0.3] (2.25,0);
+      \draw[e] (0.675,-0.75) to[bend right=25] (1.0,-1.32);
+      \draw[e] (1.125,-0.75) to[bend left=30] (1.2,-1.27);
+      \draw[e] (0.675,-1.05) -- (1.0,-1.3);
+      \draw[e] (0.675,-1.35) -- (0.95,-1.35);
+      \node[font=\footnotesize, align=center] at (1.125,-2.1)
+           {graph $\times$ read};
+    \end{scope}
+  \end{scope}
+\end{tikzpicture}
+\Description{(a) Three reads and the POA graph built from them. Nodes are
+bases; edges are labeled with how many reads use them. A second T node sits
+below G because read r2 has T where the others have G. The heaviest path is
+ACGTA. (b) Left: in pairwise alignment, a cell depends on its upper, left,
+and upper-left neighbors. Right: in POA, the cell of node T depends on the
+rows of both predecessors G and T', which are not adjacent rows, plus its
+left neighbor.}
+\caption{POA background (concept follows Lee et al.~\cite{lee2002poa}). (a) A POA graph built from three reads. Edge labels
+count the reads that use each edge, and the bold path ACGTA is the consensus.
+The dotted line marks two nodes aligned to the same column. (b) DP
+dependencies. In pairwise alignment (left), the orange cell depends on three
+neighbors. In POA (right), each row is a graph node, and the cell of node T
+depends on the rows of \emph{both} of its predecessors, G and T$'$ (blue),
+plus its left neighbor (green).}
+\label{fig:poa}
+\end{figure}
+
+\section{Proposed Solution}
+
+\subsection{Problem}
+
+The input is a set of windows of about 500 bases. Each window has a draft
+sequence (the backbone) and the reads that cover it. The output is one consensus
+per window. Aligning a read of length $L$ to a graph with $|V|$ nodes fills a
+table with $|V|\times L$ cells. In our data a graph grows to about 1{,}200 nodes, so one
+table has roughly 600{,}000 cells. Three dependencies limit parallelism:
+\begin{enumerate}
+  \item \textbf{Between reads:} read $i$ is aligned to the graph that contains
+        reads $1$ to $i-1$.
+  \item \textbf{Between rows:} the row of a node needs the rows of \emph{all} its
+        predecessors, which can be anywhere above it (Figure~\ref{fig:poa}b).
+  \item \textbf{Within a row:} each cell depends on its left neighbor.
+\end{enumerate}
+Different windows are independent, but they differ in size.
+
+The alignment tells where each base of a read belongs, and fusion then follows three rules:
+\begin{itemize}
+  \item \textbf{Match:} the read reuses the node.
+  \item \textbf{Mismatch:} the read uses the node with its base in the same column. If there is
+        none, it adds one.
+  \item \textbf{Insertion:} the read always adds a new node.
+\end{itemize}
+A base that the read skips needs no node. Each edge counts how many reads use it, and the consensus follows the
+heaviest edges.
+
+\subsection{Snapshot-Parallel POA}
+
+We split the reads of a window into groups of $k$. All reads of a group are
+aligned to the same snapshot of the graph, and their paths are then fused one by
+one in the original order (Figure~\ref{fig:snapshot}). With $k=1$ this is standard
+POA. The number of sequential rounds falls from $R$ to $\lceil R/k\rceil$ for a
+window with $R$ reads, and each round offers $k$ times as many independent
+alignments.
+
+For example, a window with 30 reads needs 30 rounds with $k=1$ but only four with $k=8$: three
+groups of eight and one group of six. The DP work is almost the same, but it is
+packed into fewer and wider rounds, which is what a GPU needs.
+
+Fusing is safe because nodes and edges are never removed: every node on a path
+still exists, and the order between nodes is kept. What can change is quality.
+If two reads of a group contain the same new insertion, neither sees the node
+created by the other, so the graph gets two copies and their votes are split
+(Figure~\ref{fig:dup}). A
+substitution is less harmful, because fusion finds the existing node that is
+aligned to the same column and reuses it. The result is deterministic: for a
+given input and $k$, all our CPU and GPU programs produce identical output.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    al/.style={draw, fill=blue!20, minimum height=0.5cm, inner sep=0pt,
+               anchor=west, font=\footnotesize},
+    fu/.style={draw, fill=orange!50, minimum height=0.5cm, inner sep=0pt,
+               anchor=west, font=\scriptsize},
+    x=1.25cm]
+  % Sequential POA
+  \node[anchor=east, align=right, font=\footnotesize] at (-0.1,0)
+       {Standard POA\\(one read at a time)};
+  \foreach \i in {1,...,4} {
+    \pgfmathsetmacro{\s}{(\i-1)*1.4}
+    \node[al, minimum width=1.1*1.25cm] at (\s,0) {align r\i};
+    \node[fu, minimum width=0.3*1.25cm] at (\s+1.1,0) {F};
+  }
+  % Snapshot-parallel POA, k = 2
+  \node[anchor=east, align=right, font=\footnotesize] at (-0.1,-1.35)
+       {Snapshot-parallel\\POA ($k=2$)};
+  \foreach \g/\a/\b in {0/1/2, 1/3/4} {
+    \pgfmathsetmacro{\s}{\g*1.7}
+    \node[al, minimum width=1.1*1.25cm] at (\s,-1.05) {align r\a};
+    \node[al, minimum width=1.1*1.25cm] at (\s,-1.65) {align r\b};
+    \node[fu, minimum width=0.3*1.25cm] at (\s+1.1,-1.35) {F};
+    \node[fu, minimum width=0.3*1.25cm] at (\s+1.4,-1.35) {F};
+  }
+  \node[font=\scriptsize] at (0.55,-2.15) {both use $G_0$};
+  \node[font=\scriptsize] at (2.25,-2.15) {both use $G_2$};
+  % time saved
+  \draw[dashed, gray] (3.4,-2.0) -- (3.4,-0.4);
+  \draw[dashed, gray] (5.6,-2.0) -- (5.6,0.35);
+  \draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}] (3.4,-1.35) --
+       node[above, font=\footnotesize] {time saved} (5.6,-1.35);
+  \draw[-{Stealth[length=1.6mm]}] (0,-2.5) -- (5.8,-2.5)
+       node[right, font=\footnotesize] {time};
+\end{tikzpicture}}
+\Description{Timeline comparison. Top: standard POA aligns and fuses reads
+r1 to r4 one after another. Bottom: snapshot-parallel POA with k equal to 2
+aligns r1 and r2 at the same time against graph G0, fuses both, then aligns
+r3 and r4 at the same time against G2, finishing much earlier.}
+\caption{Standard POA versus snapshot-parallel POA with $k=2$. Blue boxes are
+DP alignments, which take most of the time; orange boxes (F) fuse one read
+into the graph. Reads in the same group are aligned against the same graph
+snapshot, so their alignments run in parallel.}
+\label{fig:snapshot}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    n/.style={circle, draw, minimum size=0.5cm, inner sep=0pt, font=\footnotesize},
+    new/.style={n, fill=orange!50}, e/.style={-{Stealth[length=1.5mm]}, thick},
+    w/.style={font=\scriptsize, inner sep=1.5pt}]
+  \begin{scope}
+    \node[font=\footnotesize\bfseries] at (1.3,1.45) {one at a time ($k=1$)};
+    \node[n] (a) at (0,0) {A}; \node[n] (c) at (0.9,0) {C}; \node[n] (g) at (2.6,0) {G};
+    \node[new] (t) at (1.75,0.8) {T};
+    \draw[e] (a) -- node[w, below] {3} (c); \draw[e] (c) -- node[w, below] {1} (g);
+    \draw[e] (c) -- node[w, above left] {2} (t); \draw[e] (t) -- node[w, above right] {2} (g);
+  \end{scope}
+  \begin{scope}[xshift=4.3cm]
+    \node[font=\footnotesize\bfseries] at (1.3,1.45) {same snapshot ($k=2$)};
+    \node[n] (a) at (0,0) {A}; \node[n] (c) at (0.9,0) {C}; \node[n] (g) at (2.6,0) {G};
+    \node[new] (t) at (1.75,0.8) {T}; \node[new] (u) at (1.75,-0.8) {T};
+    \draw[e] (a) -- node[w, below] {3} (c); \draw[e] (c) -- node[w, below] {1} (g);
+    \draw[e] (c) -- node[w, above left] {1} (t); \draw[e] (t) -- node[w, above right] {1} (g);
+    \draw[e] (c) -- node[w, below left] {1} (u); \draw[e] (u) -- node[w, below right] {1} (g);
+  \end{scope}
+\end{tikzpicture}
+\Description{Left: backbone ACG and one inserted node T with two votes. Right: two separate inserted nodes T with one vote each.}
+\caption{The cost of a snapshot. The backbone is ACG and two reads are ACTG. With $k=1$, the
+second read finds the T added by the first. In one group, each read adds its own T, and
+the two votes are split.}
+\label{fig:dup}
+\end{figure}
+
+\subsection{System Overview}
+
+Figure~\ref{fig:arch} shows the two GPU versions. All windows advance together in
+rounds. In each round, the next $k$ reads of every window are aligned as one
+batch, split only if the DP tables exceed the memory budget. A round has four steps:
+\begin{enumerate}
+  \item \textbf{Snapshot:} write every graph in a compact, read-only form.
+  \item \textbf{Align:} fill the DP table of every read in the batch and trace back the best path.
+  \item \textbf{Fuse:} add the $k$ paths of each window to its graph, in read order.
+  \item \textbf{Sort:} compute the new topological order for the next round.
+\end{enumerate}
+After the last round, the path with the highest support gives the consensus. The two versions
+differ in where these steps run.
+
+\textbf{Hybrid.} The graphs live on the CPU. Each round packs the current graphs
+into flat arrays, sends them to the GPU, computes the DP and traceback there, and
+sends the paths back. The CPU then fuses the reads and sorts the graphs
+topologically.
+
+\textbf{GPU-resident.} Once alignment is fast, packing, transfers, and graph
+updates dominate the hybrid version. The resident version therefore keeps the
+graphs in GPU memory. Each window owns a fixed pool of nodes and edges, sized for
+the worst case in which every read base adds one node and one edge. Fusion,
+sorting, and consensus also run as kernels, so paths never leave the GPU.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    font=\footnotesize,
+    c/.style={draw, rounded corners=1.5pt, fill=orange!30, minimum height=0.62cm, align=center, inner sep=2.5pt},
+    g/.style={c, fill=blue!20},
+    a/.style={-{Stealth[length=1.6mm]}, thick},
+    node distance=0.24cm]
+  \node[font=\footnotesize\bfseries, anchor=west] (h) at (0,0.62) {Hybrid};
+  \node[c, anchor=west] (p) at (0,0) {pack};
+  \node[g, right=0.55cm of p] (al) {align $k$ reads\\per window};
+  \node[c, right=0.55cm of al] (f) {unpack, fuse};
+  \node[c, right=of f] (s) {sort};
+  \node[c, right=0.4cm of s] (co) {consensus};
+  \draw[a] (p) -- (al); \draw[a] (al) -- (f); \draw[a] (f) -- (s); \draw[a] (s) -- (co);
+  \draw[a] (s.south) -- ++(0,-0.28) -| node[pos=0.25, below, font=\scriptsize] {next round} (p.south);
+  \begin{scope}[yshift=-2.0cm]
+  \node[font=\footnotesize\bfseries, anchor=west] at (0,0.62) {GPU-resident};
+  \node[g, anchor=west] (p2) at (0,0) {build\\CSR};
+  \node[g, right=of p2] (al2) {align $k$ reads\\per window};
+  \node[g, right=of al2] (f2) {fuse};
+  \node[g, right=of f2] (s2) {sort};
+  \node[g, right=0.4cm of s2] (co2) {consensus};
+  \draw[a] (p2) -- (al2); \draw[a] (al2) -- (f2); \draw[a] (f2) -- (s2); \draw[a] (s2) -- (co2);
+  \draw[a] (s2.south) -- ++(0,-0.28) -| node[pos=0.25, below, font=\scriptsize] {next round} (p2.south);
+  \end{scope}
+\end{tikzpicture}
+\Description{Two pipelines. Hybrid: pack on the CPU, align on the GPU, unpack, fuse, sort and consensus on the CPU. GPU-resident: all stages on the GPU.}
+\caption{The two GPU versions. Orange stages run on the CPU, blue stages on the
+GPU. The loop repeats until all reads are fused.}
+\label{fig:arch}
+\end{figure}
+
+\section{How Parallelization Is Done}
+
+Snapshots create independent alignments. The next task is to map them, and the work inside each
+of them, to the hardware.
+
+\textbf{GPU terms.} A \emph{warp} is a group of 32 threads that execute the same
+instruction together. Its threads, called \emph{lanes}, can pass values to each other directly
+through a \emph{shuffle}. A \emph{block} contains one or more warps. They share a small fast memory
+and can wait for each other at a \emph{barrier}. Blocks are independent, and the
+hardware runs as many of them at once as fit on the GPU.
+
+Table~\ref{tab:levels} maps each level of parallelism to hardware. We wrote all
+parallel parts ourselves in CUDA and OpenMP and use no POA, alignment, or GPU
+primitive library. External tools serve only for data preparation and as a baseline.
+
+\begin{table}[t]
+\caption{Levels of parallelism in ParaPOA.}
+\label{tab:levels}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Level} & \textbf{Hybrid} & \textbf{GPU-resident} \\
+\midrule
+Windows and reads & one warp per read & one block per read \\
+Cells of a DP row & 32 lanes & 128 threads \\
+Left dependency & warp scan & two-level block scan \\
+Graph updates & CPU threads & one block per window \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Across Windows and Reads}
+
+A round of $W$ windows gives up to $W\times k$ independent alignments. Reads of the
+same window share one copy of the graph on the GPU. We treat reads of different
+windows and reads of the same group alike, so $k$ simply adds work when windows
+are scarce.
+
+\textbf{Load balance.} Alignments differ in cost. The hybrid version uses
+persistent workers for large batches: each warp takes the next alignment from a
+shared queue with an atomic counter, largest first, and reuses a private DP
+buffer. This also saves memory, because the number of buffers depends on the
+number of workers and not on the number of alignments. Small batches keep one
+block per alignment, since a queue only adds overhead when every alignment
+already has its own worker.
+
+\subsection{Within a DP Row}
+
+Rows are processed in topological order. The best score from the predecessor
+rows, $T[j]$, is independent for each column, so all threads compute it in
+parallel. The left neighbor then adds a serial chain with gap score $g$:
+\begin{equation}
+  H[j] = \max\bigl(T[j],\; H[j-1]+g\bigr).
+\end{equation}
+Our first kernel resolved this chain with one thread while the others waited.
+Unrolling the recurrence gives
+\begin{equation}
+  H[j] = j g + \max_{i\le j}\bigl(T[i]-i g\bigr),
+\end{equation}
+which is a prefix maximum. Table~\ref{tab:scan} shows how it is computed: in step $s$, every
+thread takes the maximum of its own value and the value $2^{s-1}$ places to its left. After three
+steps, each of the eight threads knows the maximum of everything up to its own column. The serial
+chain would need seven steps, and 31 instead of 5 for a warp of 32 lanes.
+
+\begin{table}[t]
+\caption{Prefix scan of one row with eight threads and $g=-4$. Adding $jg$ to the last scan line gives $H$.}
+\label{tab:scan}
+\small
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+$j$ & $0$ & $1$ & $2$ & $3$ & $4$ & $5$ & $6$ & $7$ \\
+\midrule
+$T[j]$ & $-4$ & $5$ & $-5$ & $-6$ & $-11$ & $-18$ & $-12$ & $-24$ \\
+$T[j]-jg$ & $-4$ & $9$ & $3$ & $6$ & $5$ & $2$ & $12$ & $4$ \\
+\midrule
+after step 1 & $-4$ & $9$ & $9$ & $6$ & $6$ & $5$ & $12$ & $12$ \\
+after step 2 & $-4$ & $9$ & $9$ & $9$ & $9$ & $6$ & $12$ & $12$ \\
+after step 3 & $-4$ & $9$ & $9$ & $9$ & $9$ & $9$ & $12$ & $12$ \\
+\midrule
+$H[j]$ & $-4$ & $5$ & $1$ & $-3$ & $-7$ & $-11$ & $-12$ & $-16$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Warp scan (hybrid).} One warp owns an alignment and processes the row in
+tiles. Five shuffle steps with distances 1, 2, 4, 8, and 16 give every lane the
+maximum over all lanes to its left, and the last value is carried to the next
+tile. With 16-bit scores, each lane handles two columns, so a tile covers 64 columns. No block-wide
+barrier is needed.
+
+\textbf{Block scan (resident).} A block of 128 threads processes wider tiles in two
+levels. Each warp first scans its own 32 values. The warps then exchange their
+totals through shared memory, and every thread combines its value with the totals of
+the warps before its own. We chose 128 threads by measurement: smaller blocks need more
+tiles, and larger ones spend more on synchronization.
+
+\textbf{Rows stay sequential.} A row may need any earlier row, so we keep the whole table and
+finish one row before the next. The full table is also needed for the traceback, which one
+thread does at the end.
+
+\subsection{Memory}
+
+\textbf{16-bit scores.} DP tables limit how many alignments fit on the GPU. A path
+has at most $|V|+L$ steps, so the largest possible score is known before the
+alignment starts. If it fits, the table uses 16-bit integers; otherwise it uses
+32-bit integers. Arithmetic is always 32-bit, so results do not change.
+
+\textbf{CSR snapshot.} The resident graph stores edges in linked lists, which are
+easy to extend but slow to read. At the start of each round, a parallel
+count, prefix sum, and fill convert each graph to compressed arrays (CSR) for the
+alignment kernel, while fusion keeps updating the lists.
+
+\subsection{Graph Updates}
+
+Fusion inside a window must keep the read order, but windows are independent.
+The hybrid version lets OpenMP threads take windows dynamically for fusion,
+sorting, packing, unpacking, and consensus. In the resident version, one block per
+window does the same work. Kernel boundaries act as barriers between alignment,
+fusion, and sorting, so no locks are needed.
+
+\textbf{CPU baseline.} The CPU version uses the same algorithm with $k=1$. OpenMP
+threads take whole windows dynamically. This is the natural choice on a CPU,
+because windows are independent and there are far more windows than cores.
+
+\subsection{Checking Correctness}
+
+Parallel code can give results that look plausible but are wrong, so we made every version
+reproduce the sequential one exactly. Three kinds of tests check this:
+\begin{itemize}
+  \item \textbf{Unit tests} cover alignment, fusion, sorting, and consensus on small graphs.
+  \item \textbf{Path tests} compare every GPU alignment path with the CPU path, not only its score.
+  \item \textbf{Reference tests} run each program on stored inputs and compare the consensus with
+        stored results.
+\end{itemize}
+
+\subsection{Challenges: A Moving Bottleneck}
+\label{sec:challenges}
+
+The design above was not our first one. Each version solved one problem and exposed the next:
+\begin{enumerate}
+  \item \textbf{The GPU was busy but not working.} Profiling our first kernel on an RTX 3090 showed
+        80\% occupancy, but in 79\% of the cycles no warp was ready to issue. Most threads waited
+        while one thread resolved the left dependency. The prefix scan made the kernel 5.4\X{} faster.
+  \item \textbf{A fast kernel was not enough.} The total time improved by only 1.4\X{}, because the graph updates still
+        ran on one CPU thread. We spread them over OpenMP threads.
+  \item \textbf{Then data movement dominated.} Graphs and paths crossed between CPU and GPU in every
+        round. This led to the resident version.
+\end{enumerate}
+Section~\ref{sec:stages} shows the same path in measurements of the final code. One further difficulty was
+constant: ties between equal scores are common, and two correct programs can choose different
+paths. All our versions therefore use the same tie-breaking order, so any difference in output is a bug.
+
+\section{Experimental Methodology}
+
+\textbf{Platform.} Intel Xeon w5-3423 (12 cores, 24 threads), one NVIDIA RTX A6000
+(48\,GB), Ubuntu 22.04, CUDA 12.4, GCC 11.4.
+
+\textbf{Speed data.} Three simulated datasets with 500-base windows and about 10\%
+read errors (4\% substitutions, 3\% insertions, 3\% deletions):
+\emph{many} has 2{,}000 windows with 30 reads each, \emph{few} has 50 windows with 200
+reads each, and \emph{varied} has 1{,}000 windows with 5 to 120 reads.
+
+\textbf{Accuracy data.} Windows from the \emph{E.\,coli} K-12 genome with reads from
+Badread~\cite{wick2019badread}, using its random error model and its
+\texttt{nanopore2023} model, and a stress test in which insertions and deletions
+are five times as likely in runs of equal bases (homopolymers). We use 300 windows
+with 30 reads and 60 windows with 200 reads.
+
+\textbf{Real data.} We use a public PromethION run of \emph{E.\,coli} K-12 MG1655,
+ENA accession ERR17025883~\cite{ena_microbench}, and take reads from the first
+400\,MB of the file. Reads that are shorter than 1{,}000 bases, have a mean quality below 7,
+or map ambiguously are dropped. We map the rest to the reference genome (U00096.3) with
+minimap2~\cite{li2018minimap2}, cut the genome into 500-base windows, and take
+the piece of each read that spans a window. The first piece is the backbone, so the reference
+is used only to place reads and to measure accuracy and never enters the graph. This gives
+\emph{real-many} (2{,}000 windows, 30 reads each) and \emph{real-few} (50 windows,
+50 reads each). The mean read errors are \D{rerr:real-new}\% and \D{rerr:real-new-few}\%.
+
+\textbf{Compared versions.} \emph{CPU} with 1, 12, and 24 threads; \emph{Hybrid} with one CPU
+thread; \emph{Hybrid-12} with 12 CPU threads; and \emph{Resident}.
+As an external baseline we run spoa 4.1.4~\cite{vaser2017racon} with the same scores, global alignment,
+and one window per thread.
+
+\textbf{Protocol.} Times are medians of five interleaved passes and exclude file
+loading. The server is shared, so we recorded the load of other processes around every
+run; it never exceeded 1.1 CPU threads. Every ParaPOA output was
+compared byte by byte with the sequential CPU program at the same $k$. Unit tests
+also compare complete alignment paths and graphs. Accuracy is identity to the
+true sequence, based on edit distance.
+
+\section{Experimental Results}
+
+\begin{table}[t]
+\caption{Total time in seconds, and speedup over the fastest CPU run for the same
+dataset in parentheses.}
+\label{tab:total}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrlll@{}}
+\toprule
+\textbf{Version} & $k$ & \textbf{many} & \textbf{few} & \textbf{varied} \\
+\midrule
+CPU, 1 thread & 1 & \D{t:many:cpu-1t:1} (\D{best:many:cpu-1t:1}\X) & \D{t:few:cpu-1t:1} (\D{best:few:cpu-1t:1}\X) & \D{t:varied:cpu-1t:1} (\D{best:varied:cpu-1t:1}\X) \\
+CPU, 12 threads & 1 & \D{t:many:cpu-12t:1} (\D{best:many:cpu-12t:1}\X) & \D{t:few:cpu-12t:1} (\D{best:few:cpu-12t:1}\X) & \D{t:varied:cpu-12t:1} (\D{best:varied:cpu-12t:1}\X) \\
+CPU, 24 threads & 1 & \D{t:many:cpu-24t:1} (\D{best:many:cpu-24t:1}\X) & \D{t:few:cpu-24t:1} (\D{best:few:cpu-24t:1}\X) & \D{t:varied:cpu-24t:1} (\D{best:varied:cpu-24t:1}\X) \\
+\midrule
+Hybrid & 1 & \D{t:many:hybrid:1} (\D{best:many:hybrid:1}\X) & \D{t:few:hybrid:1} (\D{best:few:hybrid:1}\X) & \D{t:varied:hybrid:1} (\D{best:varied:hybrid:1}\X) \\
+ & 8 & \D{t:many:hybrid:8} (\D{best:many:hybrid:8}\X) & \D{t:few:hybrid:8} (\D{best:few:hybrid:8}\X) & \D{t:varied:hybrid:8} (\D{best:varied:hybrid:8}\X) \\
+Hybrid-12 & 1 & \D{t:many:hybrid-omp12:1} (\D{best:many:hybrid-omp12:1}\X) & \D{t:few:hybrid-omp12:1} (\D{best:few:hybrid-omp12:1}\X) & \D{t:varied:hybrid-omp12:1} (\D{best:varied:hybrid-omp12:1}\X) \\
+ & 8 & \D{t:many:hybrid-omp12:8} (\D{best:many:hybrid-omp12:8}\X) & \D{t:few:hybrid-omp12:8} (\D{best:few:hybrid-omp12:8}\X) & \D{t:varied:hybrid-omp12:8} (\D{best:varied:hybrid-omp12:8}\X) \\
+\midrule
+Resident & 1 & \D{t:many:resident:1} (\D{best:many:resident:1}\X) & \D{t:few:resident:1} (\D{best:few:resident:1}\X) & \D{t:varied:resident:1} (\D{best:varied:resident:1}\X) \\
+ & 2 & \D{t:many:resident:2} (\D{best:many:resident:2}\X) & \D{t:few:resident:2} (\D{best:few:resident:2}\X) & \D{t:varied:resident:2} (\D{best:varied:resident:2}\X) \\
+ & 4 & \D{t:many:resident:4} (\D{best:many:resident:4}\X) & \D{t:few:resident:4} (\D{best:few:resident:4}\X) & \D{t:varied:resident:4} (\D{best:varied:resident:4}\X) \\
+ & 8 & \D{t:many:resident:8} (\D{best:many:resident:8}\X) & \D{t:few:resident:8} (\D{best:few:resident:8}\X) & \D{t:varied:resident:8} (\D{best:varied:resident:8}\X) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Overall Speed}
+\label{sec:overall}
+
+Table~\ref{tab:total} shows the main result. Resident with $k=8$ is the fastest
+version on every simulated dataset: \D{range:one}\X{} faster than one CPU thread and
+\D{range:best}\X{} faster than our best multi-threaded CPU run. The second number is the
+fairer one; Section~\ref{sec:spoa} adds an external baseline.
+
+\textbf{CPU scaling.} Table~\ref{tab:cpu} shows how the CPU programs scale. Efficiency is the speedup
+divided by the number of cores. With one thread per core, our CPU version reaches \D{eff:few:cpu-12t}--\D{eff:many:cpu-12t}\%.
+The threads share memory bandwidth for large DP tables, and 50 windows do not divide evenly among
+12 threads; both probably contribute to the loss. Using 24 threads on the same 12 cores adds little on
+\emph{many} and \emph{varied} and is slower on \emph{few}. spoa gains more from the extra threads.
+
+\begin{table}[t]
+\caption{CPU scaling: speedup over one thread of the same program, and efficiency on 12 cores.}
+\label{tab:cpu}
+\small
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+\textbf{Program} & \textbf{Dataset} & \textbf{12 threads} & \textbf{Efficiency} & \textbf{24 threads} \\
+\midrule
+Our CPU & many & \D{one:many:cpu-12t:1}\X & \D{eff:many:cpu-12t}\% & \D{one:many:cpu-24t:1}\X \\
+ & few & \D{one:few:cpu-12t:1}\X & \D{eff:few:cpu-12t}\% & \D{one:few:cpu-24t:1}\X \\
+ & varied & \D{one:varied:cpu-12t:1}\X & \D{eff:varied:cpu-12t}\% & \D{one:varied:cpu-24t:1}\X \\
+\midrule
+spoa & many & \D{spoascale:many:12}\X & \D{spoaeff:many}\% & \D{spoascale:many:24}\X \\
+ & few & \D{spoascale:few:12}\X & \D{spoaeff:few}\% & \D{spoascale:few:24}\X \\
+ & varied & \D{spoascale:varied:12}\X & \D{spoaeff:varied}\% & \D{spoascale:varied:24}\X \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Without snapshots, the GPU can lose.} On \emph{few}, every GPU version with $k=1$ is
+slower than the multi-threaded CPU, because only 50 alignments run at a time. With $k=8$,
+Resident becomes \D{best:few:resident:8}\X{} faster than the CPU.
+
+\subsection{When Do Snapshots Help?}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=5cm, xmode=log, log basis x=2,
+    xtick={1,2,4,8}, xticklabels={1,2,4,8}, xlabel={snapshot size $k$},
+    ylabel={speedup over $k=1$}, ymin=0, ymax=8.4, grid=major, grid style={gray!25},
+    legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west, draw=none, fill=white, fill opacity=0.8, text opacity=1},
+    legend cell align=left, label style={font=\small}, tick label style={font=\footnotesize}]
+  \addplot[gray, dashed, domain=1:8, samples=20] {x}; \addlegendentry{ideal}
+  \addplot[blue!70!black, mark=*, thick] coordinates {\PLOTfew}; \addlegendentry{few (50 windows)}
+  \addplot[orange!85!black, mark=square*, thick] coordinates {\PLOTvaried}; \addlegendentry{varied (1{,}000)}
+  \addplot[green!45!black, mark=triangle*, thick] coordinates {\PLOTmany}; \addlegendentry{many (2{,}000)}
+\end{axis}
+\end{tikzpicture}
+\Description{Line chart of total speedup of the resident version against k. The few-windows dataset is closest to ideal, varied is lower, and many is almost flat.}
+\caption{Total speedup of Resident from snapshots alone.}
+\label{fig:k}
+\end{figure}
+
+Snapshots help when the GPU would otherwise be idle. Figure~\ref{fig:k} isolates their effect in Resident. On \emph{few}, $k=8$ gives
+\D{gain:few:resident:8}\X{} in total and \D{dpgain:few:resident:8}\X{} in the alignment kernel. On \emph{many}, 2{,}000
+windows already fill the GPU, and the kernel gains only \D{dpgain:many:resident:8}\X{}.
+\emph{Varied} lies in between: as short windows finish, fewer alignments remain per
+round, and snapshots fill the gap.
+
+Larger groups also help when the kernel does not get faster, because sorting and
+CSR construction run once per round and not once per read. For this reason the
+total time in Hybrid on \emph{many} falls by \D{gain:many:hybrid:8}\X{} at $k=8$, although its kernel
+improves by only \D{dpgain:many:hybrid:8}\X{}.
+
+\subsection{Comparison with spoa and Real Reads}
+\label{sec:spoa}
+
+\begin{table}[t]
+\caption{Total time in seconds on simulated and real reads. CPU and spoa use the best of 1, 12,
+and 24 threads. The last row is the speedup of Resident ($k=8$) over spoa.}
+\label{tab:spoa}
+\small
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{\textbf{Simulated}} & \multicolumn{2}{c}{\textbf{Real}} \\
+\textbf{Version} & \textbf{many} & \textbf{few} & \textbf{varied} & \textbf{many} & \textbf{few} \\
+\midrule
+Our CPU, best & \D{best:cpu:many} & \D{best:cpu:few} & \D{best:cpu:varied} & \D{best:cpu:rmany} & \D{best:cpu:rfew} \\
+spoa, best & \D{spoa:many} & \D{spoa:few} & \D{spoa:varied} & \D{spoa:rmany} & \D{spoa:rfew} \\
+Hybrid-12, $k=8$ & \D{t:many:hybrid-omp12:8} & \D{t:few:hybrid-omp12:8} & \D{t:varied:hybrid-omp12:8} & \D{t:rmany:hybrid-omp12:8} & \D{t:rfew:hybrid-omp12:8} \\
+Resident, $k=1$ & \D{t:many:resident:1} & \D{t:few:resident:1} & \D{t:varied:resident:1} & \D{t:rmany:resident:1} & \D{t:rfew:resident:1} \\
+Resident, $k=8$ & \D{t:many:resident:8} & \D{t:few:resident:8} & \D{t:varied:resident:8} & \D{t:rmany:resident:8} & \D{t:rfew:resident:8} \\
+\midrule
+Speedup over spoa & \D{vsspoa:many}\X & \D{vsspoa:few}\X & \D{vsspoa:varied}\X & \D{vsspoa:rmany}\X & \D{vsspoa:rfew}\X \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+So far we compared only with our own code, which has no hand-written SIMD. Therefore Table~\ref{tab:spoa} adds spoa, the library used by
+Racon, as an external baseline. It is \D{range:spoavscpu}\X{} faster than our CPU version. Resident with
+$k=8$ is still \D{range:spoa:all}\X{} faster than spoa, comparing one GPU with one 12-core CPU. Consensus
+identity is nearly the same for both.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=9pt, width=\columnwidth, height=4.6cm, ymin=0, ymax=4.5,
+    ylabel={speedup over spoa}, symbolic x coords={many,few,varied,real-many,real-few}, xtick=data,
+    enlarge x limits=0.14, ymajorgrids, grid style={gray!25}, label style={font=\small},
+    tick label style={font=\footnotesize}, nodes near coords,
+    every node near coord/.append style={font=\scriptsize, /pgf/number format/.cd, fixed, fixed zerofill, precision=1},
+    legend style={font=\scriptsize, at={(0.98,0.97)}, anchor=north east, draw=none, legend columns=2}, area legend]
+  \addplot[fill=gray!50, draw=none] coordinates {\SPOAone}; \addlegendentry{$k=1$}
+  \addplot[fill=blue!65!black, draw=none] coordinates {\SPOAeight}; \addlegendentry{$k=8$}
+  \draw[dashed, red!70!black] ({rel axis cs:0,0}|-{axis cs:many,1}) -- ({rel axis cs:1,0}|-{axis cs:many,1});
+\end{axis}
+\end{tikzpicture}
+\Description{Bars of the speedup of Resident over spoa. At k=1 it is below 1 on few and real-few; at k=8 it is above 1 on all datasets.}
+\caption{Speedup of Resident over spoa without and with snapshots. Below the dashed line, spoa
+is faster.}
+\label{fig:spoa}
+\end{figure}
+
+Figure~\ref{fig:spoa} shows what snapshots change. With $k=1$, spoa wins on both datasets with few
+windows. With $k=8$, Resident wins on all five.
+
+The real reads confirm the main pattern. Snapshots give \D{gain:rfew:resident:8}\X{} on \emph{real-few} but
+only \D{gain:rmany:resident:8}\X{} on \emph{real-many}. Without snapshots, Resident on \emph{real-few} is slower than both CPU
+programs. The speedups are smaller than on simulated reads. On \emph{real-few}, the
+whole input takes less than 0.1\,s on the CPU, and Hybrid-12 is slightly faster than Resident.
+
+\subsection{Where the Time Goes}
+\label{sec:stages}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar stacked, bar width=15pt, width=\columnwidth, height=5.4cm,
+    ymin=0, ymax=2.1, ylabel={time (s)}, xmin=-0.6, xmax=6.2,
+    xtick={0,1,2,3.6,4.6,5.6},
+    xticklabels={Hybrid,Hybrid-12,Resident,Hybrid,Hybrid-12,Resident},
+    x tick label style={font=\scriptsize, rotate=25, anchor=north east, inner sep=1pt},
+    ymajorgrids, grid style={gray!25}, label style={font=\small}, y tick label style={font=\footnotesize},
+    legend style={font=\scriptsize, at={(0.98,0.97)}, anchor=north east, draw=none},
+    legend cell align=left, reverse legend]
+  \addplot[fill=blue!65!black, draw=white] coordinates {\STAGEkernel}; \addlegendentry{alignment kernel}
+  \addplot[fill=orange!80, draw=white] coordinates {\STAGEtransfer}; \addlegendentry{packing and transfer}
+  \addplot[fill=green!45!gray!80, draw=white] coordinates {\STAGEgraph}; \addlegendentry{graph updates}
+  \addplot[fill=gray!45, draw=white] coordinates {\STAGEother}; \addlegendentry{consensus and other}
+\end{axis}
+\node[font=\small\itshape] at (1.45,-1.0) {many};
+\node[font=\small\itshape] at (5.05,-1.0) {few};
+\end{tikzpicture}
+\Description{Stacked bars of stage times at k = 8. On many, graph updates and transfer dominate Hybrid, transfer dominates Hybrid-12, and the kernel dominates Resident. On few, graph updates take a large part of Resident.}
+\caption{Time per stage at $k=8$. Graph updates are fusion, sorting, initialization, and CSR construction.}
+\label{fig:stages}
+\end{figure}
+
+In the sequential CPU version, the DP takes \D{cpudp:many}\% of the time on \emph{many}.
+Figure~\ref{fig:stages} shows how the bottleneck moves once the DP runs on the GPU:
+\begin{itemize}
+  \item \textbf{Hybrid:} on \emph{many}, the kernel is only \D{share:many:hybrid:kernel}\% of the total. Graph
+        updates on one CPU thread take \D{share:many:hybrid:graph}\%, and packing and transfer
+        \D{share:many:hybrid:transfer}\%. This is Amdahl's law: a faster kernel alone would hardly help.
+  \item \textbf{Hybrid-12:} twelve threads cut graph updates from \D{stage:many:hybrid:graph} to
+        \D{stage:many:hybrid-omp12:graph}\,s, so packing and transfer become the largest part
+        (\D{share:many:hybrid-omp12:transfer}\%).
+  \item \textbf{Resident:} graphs and paths stay on the GPU, and packing and transfer nearly vanish
+        (\D{share:many:resident:transfer}\%). The kernel is again the largest part, with \D{share:many:resident:kernel}\%.
+\end{itemize}
+
+As a result, Resident is \D{gpuhost:many}\X{} faster than Hybrid-12 on \emph{many} and
+\D{gpuhost:varied}\X{} on \emph{varied}. On \emph{few} the two are about equal (\D{gpuhost:few}\X{}), because the
+gain in the kernel and in transfer is lost in graph updates: they take \D{stage:few:resident:graph}\,s on the
+GPU but only \D{stage:few:hybrid-omp12:graph}\,s on 12 CPU threads. Each window is updated by a single thread, so
+50 windows keep only 50 slow GPU threads busy. Parallel fusion inside a window is therefore
+the most promising next step for this case.
+
+\subsection{Contribution of Each Optimization}
+
+\begin{table}[t]
+\caption{Slowdown when one optimization is removed from the hybrid version
+($k=8$, RTX 3060). Below 1 means the optimization hurts.}
+\label{tab:ablation}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Removed} & \textbf{many} & \textbf{few} & \textbf{varied} \\
+\midrule
+Snapshots ($k=1$) & \D{abl:many:S}\X & \D{abl:few:S}\X & \D{abl:varied:S}\X \\
+Warp prefix scan & \D{abl:many:P}\X & \D{abl:few:P}\X & \D{abl:varied:P}\X \\
+16-bit scores & \D{abl:many:I}\X & \D{abl:few:I}\X & \D{abl:varied:I}\X \\
+Work queue (forced on) & \D{abl:many:Q}\X & \D{abl:few:Q}\X & \D{abl:varied:Q}\X \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Is every optimization worth keeping? Table~\ref{tab:ablation} removes one factor at a time. This study ran on an RTX
+3060 with a single CPU thread, so its times must not be combined with
+Table~\ref{tab:total}. The prefix scan matters most when there are many
+alignments, and snapshots matter most on \emph{few}. The work queue
+helps by about 10\% on the two larger datasets, but costs 8\% on \emph{few}, where
+every alignment already has a worker.
+
+\textbf{Load balancing on the A6000.} We repeated the queue test with Hybrid-12 at $k=8$.
+There, forcing the queue is \emph{slower} than giving each alignment its own block, by a factor of
+\D{queue:many}, \D{queue:few}, and \D{queue:varied} on many, few, and varied. Its clear benefit is memory:
+DP tables on \emph{many} shrink from \D{queuemem:many:static} to \D{queuemem:many:queue}\,GiB. The hardware already
+assigns waiting blocks to free slots, which probably leaves little imbalance to remove
+when memory is plentiful. We did not isolate why the two GPUs differ.
+
+\subsection{Accuracy: The Price of Snapshots}
+\label{sec:accuracy}
+
+\begin{table}[t]
+\caption{Extra consensus errors per 10{,}000 bases compared with $k=1$. ``Identity''
+is for $k=1$. The outer 20 bases of each window are excluded.}
+\label{tab:acc}
+\small
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Reads (error)} & \textbf{Identity} & $2$ & $4$ & $8$ & $16$ & $32$ \\
+\midrule
+30 random (5\%) & \D{id:random-95-r30}\% & \D{acc:random-95-r30:2} & \D{acc:random-95-r30:4} & \D{acc:random-95-r30:8} & \D{acc:random-95-r30:16} & \D{acc:random-95-r30:32} \\
+30 random (10\%) & \D{id:random-90-r30}\% & \D{acc:random-90-r30:2} & \D{acc:random-90-r30:4} & \D{acc:random-90-r30:8} & \D{acc:random-90-r30:16} & \D{acc:random-90-r30:32} \\
+30 nanopore (5\%) & \D{id:nanopore2023-95-r30}\% & \D{acc:nanopore2023-95-r30:2} & \D{acc:nanopore2023-95-r30:4} & \D{acc:nanopore2023-95-r30:8} & \D{acc:nanopore2023-95-r30:16} & \D{acc:nanopore2023-95-r30:32} \\
+30 nanopore (10\%) & \D{id:nanopore2023-90-r30}\% & \D{acc:nanopore2023-90-r30:2} & \D{acc:nanopore2023-90-r30:4} & \D{acc:nanopore2023-90-r30:8} & \D{acc:nanopore2023-90-r30:16} & \D{acc:nanopore2023-90-r30:32} \\
+30 homopol. (10\%) & \D{id:homopolymer-90-r30}\% & \D{acc:homopolymer-90-r30:2} & \D{acc:homopolymer-90-r30:4} & \D{acc:homopolymer-90-r30:8} & \D{acc:homopolymer-90-r30:16} & \D{acc:homopolymer-90-r30:32} \\
+\midrule
+30 \textbf{real} (\D{rerr:real-new}\%) & \D{id:real-new}\% & \D{acc:real-new:2} & \D{acc:real-new:4} & \D{acc:real-new:8} & \D{acc:real-new:16} & \D{acc:real-new:32} \\
+50 \textbf{real} (\D{rerr:real-new-few}\%) & \D{id:real-new-few}\% & \D{acc:real-new-few:2} & \D{acc:real-new-few:4} & \D{acc:real-new-few:8} & \D{acc:real-new-few:16} & \D{acc:real-new-few:32} \\
+\midrule
+200 random (10\%) & \D{id:random-90-r200}\% & \D{acc:random-90-r200:2} & \D{acc:random-90-r200:4} & \D{acc:random-90-r200:8} & \D{acc:random-90-r200:16} & \D{acc:random-90-r200:32} \\
+200 nanopore (10\%) & \D{id:nanopore2023-90-r200}\% & \D{acc:nanopore2023-90-r200:2} & \D{acc:nanopore2023-90-r200:4} & \D{acc:nanopore2023-90-r200:8} & \D{acc:nanopore2023-90-r200:16} & \D{acc:nanopore2023-90-r200:32} \\
+200 homopol. (10\%) & \D{id:homopolymer-90-r200}\% & \D{acc:homopolymer-90-r200:2} & \D{acc:homopolymer-90-r200:4} & \D{acc:homopolymer-90-r200:8} & \D{acc:homopolymer-90-r200:16} & \D{acc:homopolymer-90-r200:32} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Speed is only useful if the consensus stays correct. On the speed datasets, going from $k=1$ to $k=8$ lowers identity by at most 0.03
+percentage points. Table~\ref{tab:acc} adds harder simulated cases and real reads.
+\begin{itemize}
+  \item \textbf{Real reads:} with 30 reads, the consensus of all 2{,}000 windows matches the
+        reference exactly inside the window ends for every $k$ up to 16. Only $k=32$,
+        where all reads form one group, adds errors.
+  \item \textbf{Simulated reads, $k\le 4$:} at most 0.7 extra errors per 10{,}000
+        bases.
+  \item \textbf{Simulated reads, $k=8$:} at most 2.6 extra errors with 30 reads. For
+        comparison, shuffling the read order in standard POA changed the same
+        dataset by 0.3 to 1.5.
+  \item \textbf{The ratio of $k$ to the read count matters, not $k$ alone.} With 30
+        simulated reads, $k=16$ costs up to 12 errors, and $k=32$ puts all reads in one group, so
+        no read sees any other and accuracy collapses. With 200 reads, even
+        $k=32$ shows no measurable loss.
+  \item \textbf{Homopolymer errors do not make snapshots worse.} They lower the
+        accuracy of standard POA, but in the stress test $k=2$ to $8$ was even slightly
+        better than $k=1$. We did not find the reason.
+\end{itemize}
+
+We exclude window ends because of an effect unrelated to $k$. The heaviest path also
+collects rare insertions before the first and after the last true base, and more
+reads make them more likely. This explains why identity over whole windows is
+lower on \emph{few} (\D{wid:few:1}\%) than on \emph{many} (\D{wid:many:1}\%), although it has more reads.
+
+\subsection{Choosing the Snapshot Size}
+\label{sec:choose}
+
+The results suggest three simple rules:
+\begin{itemize}
+  \item \textbf{Few windows, many reads:} use a large $k$ such as 8. This is where snapshots bring the most
+        speed (\D{gain:few:resident:8}\X{}), and with many reads per window the accuracy risk is smallest.
+  \item \textbf{Many windows:} a small $k$ is enough. Windows already fill the GPU: on \emph{many},
+        $k=4$ gives \D{gain:many:resident:4}\X{} and $k=8$ gives \D{gain:many:resident:8}\X{}.
+  \item \textbf{Few or noisy reads:} keep $k$ small compared with the number of reads. If $k$ reaches the
+        read count, all reads are aligned only to the backbone and accuracy drops.
+\end{itemize}
+
+\subsection{Limitations}
+
+Our real data is one run of one bacterium with a low error rate. Its accuracy
+result does not carry over to noisier reads: real reads with a higher error rate can
+lose more accuracy than our simulated ones, so a smaller $k$ is safer there. We did not
+measure abPOA or cudapoa, which we had planned as baselines, so we make no claim of being faster than
+these tools. Adaptive banding and adaptive group sizes from our proposal were not implemented.
+
+\section{Related Work}
+
+\textbf{POA on CPUs.} Lee et al.~\cite{lee2002poa} introduced POA. Racon uses the
+SIMD library spoa~\cite{vaser2017racon}, and abPOA~\cite{gao2021abpoa} adds adaptive
+banding, which computes only part of the table. Both make a single alignment
+faster and add reads one at a time. ParaPOA computes the full table but aligns
+several reads at once. The ideas are complementary: banding would also reduce our
+DP work.
+
+\textbf{POA on GPUs.} The closest work is cudapoa in NVIDIA
+GenomeWorks~\cite{genomeworks}, which processes many windows in parallel. It relies on having
+enough windows, while ParaPOA can also use the reads inside a window. Our
+results on \emph{many} suggest that snapshots would add little to such a tool when windows are
+plentiful, and more when they are scarce.
+
+\textbf{Pairwise alignment on GPUs.} GASAL2~\cite{ahmed2019gasal2} and
+LOGAN~\cite{zeni2020logan} align pairs of sequences in large batches. Their inputs are
+independent from the start. In POA, the graph changes after every read, so we
+first have to create independent work with snapshots.
+
+\textbf{Left dependency.} Farrar's striped method~\cite{farrar2007striped} computes a row
+with SIMD and then repeats a correction loop until the scores are stable. Our prefix
+scan always takes a fixed number of steps, which suits the lockstep execution of a warp.
+
+\textbf{Stale data.} Hogwild!~\cite{niu2011hogwild} and stale synchronous
+parallel~\cite{ho2013ssp} let machine learning workers use slightly outdated
+parameters. We apply the same trade-off to read order. Unlike Hogwild!, ParaPOA has no
+races, and its output is deterministic.
+
+\section{Contributions of Each Member}
+
+\begin{itemize}
+  \item \textbf{Cheng-En Dong:} sequential POA and tests, first CUDA version with
+        snapshots, study of $k$ and accuracy, multi-threaded CPU baseline, integration of
+        all versions, and final measurements.
+  \item \textbf{Po-Yu Shen:} profiling on the RTX 3090, block-wide scan, OpenMP
+        stages of the hybrid version, and the GPU-resident version with CSR
+        snapshots.
+  \item \textbf{Chin-Sheng Chung:} warp-level scan, 16-bit scores, and work queue of the
+        hybrid version, and the ablation study on the RTX 3060.
+\end{itemize}
+
+\section{Conclusions}
+
+We started from a mismatch: a GPU needs many independent tasks, but POA adds the reads of a window one at
+a time. ParaPOA relaxes this order. It aligns $k$ reads to one snapshot of the graph and fuses them in
+order. With $k=8$ on the GPU, it is \D{range:spoa:all}\X{} faster than spoa on a 12-core CPU. The answers to our three
+questions are:
+\begin{enumerate}
+  \item \textbf{Speed:} snapshots pay off when windows are scarce, with \D{gain:few:resident:8}\X{} on \emph{few} against
+        \D{gain:many:resident:8}\X{} on \emph{many}. With few windows, they decide whether the GPU beats spoa at all.
+  \item \textbf{Limits:} once the DP is fast, graph updates and data movement decide the total time.
+        Keeping the graph on the GPU removes most of the data movement.
+  \item \textbf{Accuracy:} $k$ must stay small compared with the number of reads. On real reads with about 1\% errors,
+        $k\le 16$ with 30 reads caused no measurable loss, while noisier reads call for a smaller $k$.
+\end{enumerate}
+
+Future work should test more real datasets and compare directly with cudapoa and
+abPOA. Promising extensions are a group size that grows as the graph becomes stable,
+merging duplicate nodes after each group, banded DP, and parallel fusion inside a
+window.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}

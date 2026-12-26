@@ -1,6 +1,6 @@
 # Results
 
-**Final comparison of all variants on one machine: [final/README.md](final/README.md).** Accuracy with sequence-dependent errors: [badread/README.md](badread/README.md).
+**Final comparison of all variants on one machine: [final/README.md](final/README.md).** Accuracy with sequence-dependent errors: [badread/README.md](badread/README.md). Speed and accuracy on real nanopore reads: [real/README.md](real/README.md). Comparison with spoa: [spoa/README.md](spoa/README.md). Work queue on the RTX A6000: [load/README.md](load/README.md). Time per stage: [stages/README.md](stages/README.md).
 
 Raw numbers: [bench.csv](bench.csv), produced by `python3 tools/bench.py --device 0`.
 

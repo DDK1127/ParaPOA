@@ -17,7 +17,7 @@ real genome sequence and with errors that favor homopolymers.
 
 The last column is the share of read deletions in runs of three or more equal
 bases, measured on the 90% / 30-read data. Such runs hold about 16% of all bases.
-All reads are simulated; no real sequencing run was used.
+All reads in this study are simulated; see [real nanopore reads](../real/README.md) for real data.
 
 ## Results
 

@@ -180,10 +180,12 @@ Outputs and the truth file are FASTA with names `w<window_id>`.
 
 ## Results
 
-On one RTX A6000, the GPU-resident version with k = 8 is 31x to 67x faster than one CPU thread and 3.8x to 6.2x faster than our best multi-threaded CPU run. With few windows, raising k from 1 to 8 alone gives 4.9x.
+On one RTX A6000, the GPU-resident version with k = 8 is 29x to 64x faster than one CPU thread and 3.8x to 6.1x faster than our best multi-threaded CPU run. With few windows, raising k from 1 to 8 alone gives 4.9x.
 
 - [Final comparison](results/final/README.md) of all variants on one machine
+- [Real nanopore reads](results/real/README.md): speed and accuracy on public *E. coli* data
+- [Comparison with spoa](results/spoa/README.md), the SIMD library used by Racon
 - [Accuracy](results/badread/README.md) of snapshot grouping with Badread errors on *E. coli* sequence
 - [All measurements](results/README.md), including the individual optimization studies
 
-All reads are simulated, and other POA tools (spoa, abPOA, cudapoa) were not measured.
+Compared with [spoa](results/spoa/README.md) on a 12-core CPU, it is 1.4x to 3.8x faster on simulated and real reads. abPOA and cudapoa were not measured.
