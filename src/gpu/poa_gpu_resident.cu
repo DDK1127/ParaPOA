@@ -14,9 +14,6 @@
 #include <vector>
 
 #include <cuda_runtime.h>
-#if defined(PARAPOA_PARALLEL_SCAN) || defined(PARAPOA_GPU_CSR_SNAPSHOT)
-#include <cub/block/block_scan.cuh>
-#endif
 
 #include "driver.hpp"
 #include "io.hpp"
@@ -135,6 +132,46 @@ __global__ void PackKernel(const Graph* graphs, const Read* reads, Task* tasks,
     }
 }
 
+#if defined(PARAPOA_PARALLEL_SCAN) || defined(PARAPOA_GPU_CSR_SNAPSHOT)
+constexpr int kWarp = 32;
+
+struct SumOp {
+    static constexpr int kIdentity = 0;
+    __device__ int operator()(int a, int b) const { return a + b; }
+};
+struct MaxOp {
+    static constexpr int kIdentity = INT_MIN;
+    __device__ int operator()(int a, int b) const { return a > b ? a : b; }
+};
+
+// Inclusive prefix scan of one value per thread over a block of Threads
+// threads, in two levels: a Hillis-Steele scan inside each warp with shuffles,
+// then every thread folds the totals of the warps before its own. `aggregate`
+// receives the total of the block. warp_total is shared memory with one entry
+// per warp; the caller must synchronize the block before reusing it.
+template <int Threads, class Op>
+__device__ __forceinline__ int BlockInclusiveScan(int value, int* warp_total, int& aggregate) {
+    static_assert(Threads % kWarp == 0, "blocks must consist of full warps");
+    const Op op;
+    const int lane = threadIdx.x % kWarp, warp = threadIdx.x / kWarp;
+#pragma unroll
+    for (int offset = 1; offset < kWarp; offset *= 2) {
+        const int left = __shfl_up_sync(0xffffffffu, value, offset);
+        if (lane >= offset) value = op(left, value);
+    }
+    if (lane == kWarp - 1) warp_total[warp] = value;
+    __syncthreads();
+    int before = Op::kIdentity, total = Op::kIdentity;
+#pragma unroll
+    for (int w = 0; w < Threads / kWarp; ++w) {
+        if (w == warp) before = total;
+        total = op(total, warp_total[w]);
+    }
+    aggregate = total;
+    return op(before, value);
+}
+#endif
+
 #ifdef PARAPOA_GPU_CSR_SNAPSHOT
 // Each window owns [node_off, node_off + node_cap) in base/sink, a separate
 // [node_off + w, node_off + w + node_cap] in pred_off, and
@@ -160,14 +197,13 @@ __global__ void CsrPrefixKernel(const Graph* graphs, const int* pred_count,
     if (w >= windows) return;
     const Graph g = graphs[w];
     const int off = g.node_off + w;
-    using Scan = cub::BlockScan<int, kThreads, cub::BLOCK_SCAN_WARP_SCANS>;
-    __shared__ typename Scan::TempStorage storage;
+    __shared__ int warp_total[kThreads / kWarp];
     int carry = 0;
     for (int begin = 0; begin < g.n; begin += kThreads) {
         const int row = begin + threadIdx.x;
         const int count = row < g.n ? pred_count[off + row] : 0;
-        int prefix, aggregate;
-        Scan(storage).InclusiveScan(count, prefix, cub::Sum(), aggregate);
+        int aggregate;
+        const int prefix = BlockInclusiveScan<kThreads, SumOp>(count, warp_total, aggregate);
         if (row < g.n) pred_off[off + row] = carry + prefix - count;
         carry += aggregate;
         __syncthreads();
@@ -263,14 +299,14 @@ __global__ void AlignKernel(const Graph* graphs, const Node* nodes, const Edge* 
         }
         __syncthreads();
 #ifdef PARAPOA_PARALLEL_SCAN
-        using BlockScan = cub::BlockScan<int, BlockThreads, cub::BLOCK_SCAN_WARP_SCANS>;
-        __shared__ typename BlockScan::TempStorage scan_storage;
+        __shared__ int warp_total[BlockThreads / kWarp];
         int carry = INT_MIN;
         for (int begin = 0; begin < cols; begin += BlockThreads) {
             const int j = begin + threadIdx.x;
             const int input_value = j < cols ? cur[j] - j * gap : INT_MIN;
-            int prefix, aggregate;
-            BlockScan(scan_storage).InclusiveScan(input_value, prefix, cub::Max(), aggregate);
+            int aggregate;
+            const int prefix =
+                BlockInclusiveScan<BlockThreads, MaxOp>(input_value, warp_total, aggregate);
             if (j < cols) cur[j] = max(prefix, carry) + j * gap;
             carry = max(carry, aggregate);
             __syncthreads();
