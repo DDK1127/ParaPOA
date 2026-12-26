@@ -7,7 +7,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", "proposal/**", "report/**", "results/**", "slides/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "proposal/**", "report/**", "results/**", "slides/**"]
   workflow_dispatch:
 
 concurrency:
@@ -19,7 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # GitHub is short of macOS arm64 runners (macos-latest): jobs often failed after
+        # 15 minutes without starting. Intel runners are available.
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
